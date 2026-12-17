@@ -1,0 +1,267 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: var(--font-jakarta), ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+
+:root {
+  --canvas: #faf8f5;
+  --surface: #ffffff;
+  --surface-subtle: #f4efe8;
+  --surface-hover: #efe9e0;
+  --ink: #1c1917;
+  --ink-secondary: #57534e;
+  --ink-muted: #78716c;
+  --border: #e7e1d8;
+  --border-strong: #d6cec2;
+
+  --accent: #c85a28;
+  --accent-hover: #b24c1e;
+  --accent-soft: #fdf2ec;
+  --accent-border: #f3d2c1;
+
+  --sage: #246b4f;
+  --sage-soft: #edf7f2;
+  --sage-border: #c5e3d4;
+
+  --amber: #a85d0b;
+  --amber-soft: #fef7eb;
+  --amber-border: #f5dbb0;
+
+  --danger: #bf3131;
+  --danger-soft: #fdf0f0;
+  --danger-border: #f5c6c6;
+
+  --sky: #1e749b;
+  --sky-soft: #eef7fb;
+  --sky-border: #c4e2ef;
+
+  color-scheme: light;
+  accent-color: #c85a28;
+}
+
+:root.dark {
+  --canvas: #141210;
+  --surface: #1d1a17;
+  --surface-subtle: #26221e;
+  --surface-hover: #2f2a25;
+  --ink: #f5f2ec;
+  --ink-secondary: #c7c0b7;
+  --ink-muted: #989087;
+  --border: #312c26;
+  --border-strong: #433c34;
+
+  --accent: #e57a49;
+  --accent-hover: #ef8b5d;
+  --accent-soft: rgba(229, 122, 73, 0.14);
+  --accent-border: rgba(229, 122, 73, 0.34);
+
+  --sage: #5ec299;
+  --sage-soft: rgba(94, 194, 153, 0.12);
+  --sage-border: rgba(94, 194, 153, 0.3);
+
+  --amber: #eab052;
+  --amber-soft: rgba(234, 176, 82, 0.12);
+  --amber-border: rgba(234, 176, 82, 0.3);
+
+  --danger: #f06a6a;
+  --danger-soft: rgba(240, 106, 106, 0.14);
+  --danger-border: rgba(240, 106, 106, 0.34);
+
+  --sky: #65bce2;
+  --sky-soft: rgba(101, 188, 226, 0.12);
+  --sky-border: rgba(101, 188, 226, 0.3);
+
+  color-scheme: dark;
+  accent-color: #e57a49;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--canvas);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    min-block-size: 100%;
+    overflow-x: clip;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.022em;
+  }
+
+  :where(a:any-link, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+/* Editorial surface grammar — clean paper cards with hairline warm borders */
+.atlas-card {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 2px rgba(28, 25, 23, 0.04);
+}
+
+:root.dark .atlas-card {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+.atlas-inset {
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+/* Single-row accessible tablist with forced-colors-safe border underline */
+.atlas-tablist {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-snap-type: inline proximity;
+}
+
+.atlas-tablist::-webkit-scrollbar {
+  display: none;
+}
+
+.atlas-tab {
+  position: relative;
+  flex: none;
+  scroll-snap-align: start;
+  min-block-size: 40px;
+}
+
+.atlas-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 12px;
+  inset-block-end: 0;
+  border-block-end: 2.5px solid var(--accent);
+  border-radius: 9999px;
+}
+
+/* Native <dialog> modal scroll containment & crisp elevation */
+dialog:modal {
+  overscroll-behavior: contain;
+  margin: auto;
+  max-width: min(520px, calc(100vw - 2rem));
+  width: 100%;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 1.25rem;
+  background-color: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 24px 60px -16px rgba(28, 25, 23, 0.26);
+}
+
+dialog::backdrop {
+  background-color: rgba(28, 25, 23, 0.45);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Tactile clean range slider */
+input[type="range"].atlas-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--border);
+  cursor: pointer;
+}
+
+input[type="range"].atlas-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: var(--surface);
+  border: 2.5px solid var(--accent);
+  box-shadow: 0 1px 4px rgba(28, 25, 23, 0.18);
+  transition: transform 0.15s ease;
+}
+
+input[type="range"].atlas-range::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+}
+
+input[type="range"].atlas-range::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: var(--surface);
+  border: 2.5px solid var(--accent);
+  box-shadow: 0 1px 4px rgba(28, 25, 23, 0.18);
+}
+
+/* Native <details> summary reset */
+summary.atlas-summary {
+  list-style: none;
+}
+
+summary.atlas-summary::-webkit-details-marker {
+  display: none;
+}
+
+/* Subtle hotspot pulse on the active organ pin */
+@keyframes pinPulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  70% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pin-pulse-ring {
+    animation: pinPulse 2.2s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+  }
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.skip-link:focus-visible {
+  position: fixed;
+  inset-block-start: 0.75rem;
+  inset-inline-start: 0.75rem;
+  z-index: 60;
+  padding: 0.5rem 1rem;
+  border-radius: 9999px;
+  background-color: var(--ink);
+  color: var(--surface);
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+
+@media (forced-colors: active) {
+  :where(a:any-link, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline-color: Highlight;
+  }
+}
