@@ -1,29 +1,43 @@
-import type { Metadata } from 'next';
-import { Inter, Plus_Jakarta_Sans } from 'next/font/google';
+import type { Metadata, Viewport } from 'next';
+import { Nunito, Pixelify_Sans } from 'next/font/google';
 import './globals.css';
 
-const inter = Inter({
-  subsets: ['latin'],
-  weight: ['400', '500', '600', '700'],
-  variable: '--font-inter',
-  display: 'swap',
-});
-
-const plusJakarta = Plus_Jakarta_Sans({
+const pixelify = Pixelify_Sans({
   subsets: ['latin'],
   weight: ['500', '600', '700'],
-  variable: '--font-jakarta',
+  variable: '--font-pixel',
   display: 'swap',
 });
 
-export const metadata: Metadata = {
-  title: 'Feline Atlas — Calm, Clear Health Guide for Cat Parents',
-  description:
-    'Interactive cat body map, quick symptom triage, visual pain check, and daily water calculator designed to be understood in seconds.',
+const nunito = Nunito({
+  subsets: ['latin'],
+  weight: ['500', '600', '700', '800'],
+  variable: '--font-body',
+  display: 'swap',
+});
+
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+  themeColor: '#FFFAF0',
 };
 
-// Warm light mode is the default for calm readability; dark mode activates only if the user explicitly picks it.
-const COLOR_SCHEME_INIT_SCRIPT = `(function(){try{var s=localStorage.getItem("feline-atlas-theme");var isDark=s==="dark";var r=document.documentElement;r.classList.toggle("dark",isDark);var m=document.querySelector('meta[name="color-scheme"]');if(m)m.content=isDark?"dark":"light";}catch(e){}})();`;
+export const metadata: Metadata = {
+  title: 'Feline Atlas — Cozy Pixel Cat Room & Care Guide',
+  description:
+    'Mobile-first cozy Japanese pixel cat companion. Raise multiple cats, pixelize your real cat & room, play daily care quests, decode cat mood & pain, and check safe/toxic foods.',
+  manifest: '/manifest.json',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'default',
+    title: 'Feline Atlas',
+  },
+  icons: {
+    icon: '/icon-192.png',
+    apple: '/icon-192.png',
+  },
+};
 
 export default function RootLayout({
   children,
@@ -31,16 +45,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html
-      lang="en"
-      className={`${inter.variable} ${plusJakarta.variable}`}
-      suppressHydrationWarning
-    >
-      <head>
-        <meta name="color-scheme" content="light" />
-        <script dangerouslySetInnerHTML={{ __html: COLOR_SCHEME_INIT_SCRIPT }} />
-      </head>
-      <body className="antialiased selection:bg-[#C85A28]/15 selection:text-[#1C1917] dark:selection:bg-[#E07A47]/25 dark:selection:text-[#F5F2EC]">
+    <html lang="en" className={`${pixelify.variable} ${nunito.variable}`}>
+      <body className="antialiased selection:bg-[#D96236]/20 selection:text-[#3A261B]">
         {children}
       </body>
     </html>
