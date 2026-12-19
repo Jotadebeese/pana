@@ -1,4 +1,4 @@
-package com.jotadebeese.feline_atlas
+package com.jotadebeese.pana
 
 import io.flutter.embedding.android.FlutterActivity
 

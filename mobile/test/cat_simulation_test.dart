@@ -1,11 +1,11 @@
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:feline_atlas/domain/models/cat_entity.dart';
-import 'package:feline_atlas/domain/models/household_state.dart';
-import 'package:feline_atlas/domain/models/room_item.dart';
-import 'package:feline_atlas/domain/simulation/cat_simulation.dart';
-import 'package:feline_atlas/domain/simulation/room_floor.dart';
+import 'package:pana/domain/models/cat_entity.dart';
+import 'package:pana/domain/models/household_state.dart';
+import 'package:pana/domain/models/room_item.dart';
+import 'package:pana/domain/simulation/cat_simulation.dart';
+import 'package:pana/domain/simulation/room_floor.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

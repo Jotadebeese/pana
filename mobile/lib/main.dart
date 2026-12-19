@@ -7,17 +7,17 @@ import 'ui/features/room/views/room_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const FelineAtlasApp());
+  runApp(const PanaApp());
 }
 
-class FelineAtlasApp extends StatefulWidget {
-  const FelineAtlasApp({super.key});
+class PanaApp extends StatefulWidget {
+  const PanaApp({super.key});
 
   @override
-  State<FelineAtlasApp> createState() => _FelineAtlasAppState();
+  State<PanaApp> createState() => _PanaAppState();
 }
 
-class _FelineAtlasAppState extends State<FelineAtlasApp> {
+class _PanaAppState extends State<PanaApp> {
   late final RoomViewModel _viewModel;
 
   @override
@@ -35,10 +35,10 @@ class _FelineAtlasAppState extends State<FelineAtlasApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Feline Atlas',
+      title: 'Pana',
       debugShowCheckedModeBanner: false,
       theme: buildAtlasTheme(),
-      home: FelineAtlasHomeScreen(viewModel: _viewModel),
+      home: PanaHomeScreen(viewModel: _viewModel),
     );
   }
 }

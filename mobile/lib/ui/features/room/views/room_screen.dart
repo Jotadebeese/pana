@@ -8,16 +8,16 @@ import '../../../core/theme/atlas_theme.dart';
 import '../view_models/room_view_model.dart';
 import 'living_room_stage.dart';
 
-class FelineAtlasHomeScreen extends StatefulWidget {
-  const FelineAtlasHomeScreen({super.key, required this.viewModel});
+class PanaHomeScreen extends StatefulWidget {
+  const PanaHomeScreen({super.key, required this.viewModel});
 
   final RoomViewModel viewModel;
 
   @override
-  State<FelineAtlasHomeScreen> createState() => _FelineAtlasHomeScreenState();
+  State<PanaHomeScreen> createState() => _PanaHomeScreenState();
 }
 
-class _FelineAtlasHomeScreenState extends State<FelineAtlasHomeScreen> {
+class _PanaHomeScreenState extends State<PanaHomeScreen> {
   final LivingRoomController _roomController = LivingRoomController();
   int _navIndex = 0;
   bool _decorateMode = false;

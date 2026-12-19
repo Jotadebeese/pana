@@ -8,7 +8,7 @@ import '../../domain/models/household_state.dart';
 /// Backed by SharedPreferences in Stage 1; Stage 2/6 plugs binary sprite files
 /// into application documents directory via path_provider without touching UI.
 class HouseholdRepository {
-  static const String _storageKey = 'feline_atlas_household_v1';
+  static const String _storageKey = 'pana_household_v1';
 
   Future<HouseholdState> load() async {
     try {

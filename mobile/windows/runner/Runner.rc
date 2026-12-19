@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.jotadebeese" "\0"
-            VALUE "FileDescription", "feline_atlas" "\0"
+            VALUE "FileDescription", "Pana" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "feline_atlas" "\0"
+            VALUE "InternalName", "pana" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.jotadebeese. All rights reserved." "\0"
-            VALUE "OriginalFilename", "feline_atlas.exe" "\0"
-            VALUE "ProductName", "feline_atlas" "\0"
+            VALUE "OriginalFilename", "pana.exe" "\0"
+            VALUE "ProductName", "Pana" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

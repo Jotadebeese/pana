@@ -1,4 +1,4 @@
-import 'package:feline_atlas/main.dart';
+import 'package:pana/main.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -10,7 +10,7 @@ void main() {
     GoogleFonts.config.allowRuntimeFetching = false;
   });
 
-  testWidgets('FelineAtlasApp renders mobile living room, care actions, and decorate tray cleanly',
+  testWidgets('PanaApp renders mobile living room, care actions, and decorate tray cleanly',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
@@ -19,7 +19,7 @@ void main() {
       tester.view.resetDevicePixelRatio();
     });
 
-    await tester.pumpWidget(const FelineAtlasApp());
+    await tester.pumpWidget(const PanaApp());
     await tester.pump(const Duration(milliseconds: 200));
 
     // Top bar & main living room action dock
