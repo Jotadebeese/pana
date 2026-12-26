@@ -199,3 +199,112 @@ class _PixelButtonState extends State<PixelButton> {
     );
   }
 }
+
+/// Sleek, translucent warm-obsidian cinema HUD pill for floating controls over
+/// photorealistic 3D viewports — crisp legibility with zero cartoon outline clash.
+class GlassHudPill extends StatelessWidget {
+  const GlassHudPill({
+    super.key,
+    required this.child,
+    this.backgroundColor = const Color(0xCC171513),
+    this.borderColor = const Color(0x36FFF4E0),
+    this.padding = const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+    this.radius = 14,
+  });
+
+  final Widget child;
+  final Color backgroundColor;
+  final Color borderColor;
+  final EdgeInsetsGeometry padding;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: backgroundColor,
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: borderColor, width: 1.1),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x4A000000),
+            offset: Offset(0, 4),
+            blurRadius: 12,
+          ),
+        ],
+      ),
+      child: child,
+    );
+  }
+}
+
+/// Tactile pressable dark-glass HUD button over the 3D House & 3D X-Ray scenes.
+class GlassHudButton extends StatefulWidget {
+  const GlassHudButton({
+    super.key,
+    required this.child,
+    required this.onTap,
+    this.backgroundColor = const Color(0xCC171513),
+    this.borderColor = const Color(0x36FFF4E0),
+    this.padding = const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+    this.radius = 14,
+    this.enabled = true,
+    this.haptic = true,
+    this.playSound = true,
+  });
+
+  final Widget child;
+  final VoidCallback? onTap;
+  final Color backgroundColor;
+  final Color borderColor;
+  final EdgeInsetsGeometry padding;
+  final double radius;
+  final bool enabled;
+  final bool haptic;
+  final bool playSound;
+
+  @override
+  State<GlassHudButton> createState() => _GlassHudButtonState();
+}
+
+class _GlassHudButtonState extends State<GlassHudButton> {
+  bool _pressed = false;
+
+  void _handleTap() {
+    if (!widget.enabled || widget.onTap == null) return;
+    if (widget.haptic) {
+      HapticFeedback.selectionClick();
+    }
+    if (widget.playSound) {
+      PanaAudio.instance.play(PanaSfx.tap);
+    }
+    widget.onTap!();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final active = widget.enabled && widget.onTap != null;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: active ? (_) => setState(() => _pressed = true) : null,
+      onTapUp: active ? (_) => setState(() => _pressed = false) : null,
+      onTapCancel: active ? () => setState(() => _pressed = false) : null,
+      onTap: active ? _handleTap : null,
+      child: AnimatedScale(
+        scale: _pressed && active ? 0.95 : 1.0,
+        duration: const Duration(milliseconds: 70),
+        child: GlassHudPill(
+          backgroundColor: widget.backgroundColor,
+          borderColor: widget.borderColor,
+          padding: widget.padding,
+          radius: widget.radius,
+          child: Opacity(
+            opacity: active ? 1.0 : 0.5,
+            child: widget.child,
+          ),
+        ),
+      ),
+    );
+  }
+}

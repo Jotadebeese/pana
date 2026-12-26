@@ -81,6 +81,36 @@ flutter:
       platforms:
         - web
 
+# Compile out unused lit-shader paths for faster startup & lean mobile/WebGL2 GPU occupancy.
+hooks:
+  user_defines:
+    flutter_scene:
+      lighting_features:
+        irradiance_field: false
+        rect_area_lights: false
+        environment_blending: false
+        parallax_reflection: false
+        point_shadows: false
+        spot_shadows: false
+        pcss_shadows: false
+        bilinear_shadows: false
+        variance_shadows: false
+        shadow_transmission: false
+        advanced_ambient_occlusion: false
+    pana:
+      flutter_scene_lighting_features:
+        irradiance_field: false
+        rect_area_lights: false
+        environment_blending: false
+        parallax_reflection: false
+        point_shadows: false
+        spot_shadows: false
+        pcss_shadows: false
+        bilinear_shadows: false
+        variance_shadows: false
+        shadow_transmission: false
+        advanced_ambient_occlusion: false
+
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images
 

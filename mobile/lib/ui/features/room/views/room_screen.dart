@@ -996,7 +996,7 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                           },
                         ),
 
-                        // 2. MINIMAL FLOATING TOP HUD (ZERO TRUNCATION AT 390px!)
+                        // 2. SLEEK TRANSLUCENT FLOATING TOP HUD (ZERO TRUNCATION AT 390px!)
                         if (!_decorateMode)
                           Positioned(
                             top: topPad + 8,
@@ -1004,10 +1004,9 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                             right: 10,
                             child: Row(
                               children: [
-                                // Pet pill (compact so room pill never truncates!)
-                                PixelButton(
-                                  backgroundColor: AtlasColors.paper.withValues(alpha: 0.94),
-                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
+                                // Pet pill
+                                GlassHudButton(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                                   onTap: _openCatStudioSheet,
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
@@ -1021,42 +1020,45 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                                       const SizedBox(width: 5),
                                       Text(
                                         activeCat.name,
-                                        style: AtlasText.body(size: 12.5, weight: FontWeight.w900),
+                                        style: AtlasText.body(
+                                          size: 12.5,
+                                          weight: FontWeight.w800,
+                                          color: Colors.white,
+                                        ),
                                       ),
                                       const SizedBox(width: 4),
                                       Container(
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 4,
-                                          vertical: 1,
+                                          vertical: 1.5,
                                         ),
                                         decoration: BoxDecoration(
-                                          color: AtlasColors.yuzuSoft,
+                                          color: const Color(0x38F3B06B),
                                           borderRadius: BorderRadius.circular(5),
                                         ),
                                         child: Text(
                                           'Lv.${bond.level}',
                                           style: AtlasText.pixel(
                                             size: 7.5,
-                                            color: AtlasColors.persimmon,
+                                            color: const Color(0xFFF6C282),
                                           ),
                                         ),
                                       ),
                                     ],
                                   ),
                                 ),
-                                const SizedBox(width: 5),
+                                const SizedBox(width: 6),
 
-                                // Multi-Room House Map Pill (full room name fits cleanly, badge attached to pill!)
+                                // Multi-Room House Map Pill
                                 Expanded(
                                   child: Align(
                                     alignment: Alignment.centerLeft,
                                     child: Stack(
                                       clipBehavior: Clip.none,
                                       children: [
-                                        PixelButton(
-                                          backgroundColor: AtlasColors.paper.withValues(alpha: 0.94),
+                                        GlassHudButton(
                                           padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
+                                            horizontal: 9,
                                             vertical: 7,
                                           ),
                                           onTap: _openHouseBlueprint,
@@ -1066,7 +1068,7 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                                               const Icon(
                                                 Icons.cottage_outlined,
                                                 size: 14,
-                                                color: AtlasColors.persimmon,
+                                                color: Color(0xFFF3B06B),
                                               ),
                                               const SizedBox(width: 4),
                                               Flexible(
@@ -1077,6 +1079,7 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                                                   style: AtlasText.body(
                                                     size: 12,
                                                     weight: FontWeight.w800,
+                                                    color: Colors.white,
                                                   ),
                                                 ),
                                               ),
@@ -1085,16 +1088,16 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                                         ),
                                         if (state.hasAffordableNewRoom)
                                           Positioned(
-                                            top: -3,
-                                            right: -3,
+                                            top: -2,
+                                            right: -2,
                                             child: Container(
                                               width: 9,
                                               height: 9,
                                               decoration: BoxDecoration(
-                                                color: AtlasColors.matcha,
+                                                color: const Color(0xFF5DC482),
                                                 shape: BoxShape.circle,
                                                 border: Border.all(
-                                                  color: AtlasColors.cocoa,
+                                                  color: const Color(0xFF171513),
                                                   width: 1.5,
                                                 ),
                                               ),
@@ -1104,23 +1107,28 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                                     ),
                                   ),
                                 ),
-                                const SizedBox(width: 5),
+                                const SizedBox(width: 6),
 
                                 // Fish Coins Pill
-                                PixelButton(
-                                  backgroundColor: AtlasColors.yuzuSoft.withValues(alpha: 0.96),
-                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 7),
+                                GlassHudButton(
+                                  backgroundColor: const Color(0xD2282014),
+                                  borderColor: const Color(0x55F3C16B),
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
                                   onTap: _roomController.enterDecorate,
                                   child: Text(
                                     '🐟 ${state.fishCoins}',
-                                    style: AtlasText.pixel(size: 9.5),
+                                    style: AtlasText.pixel(
+                                      size: 9.5,
+                                      color: const Color(0xFFFFD88A),
+                                    ),
                                   ),
                                 ),
-                                const SizedBox(width: 5),
+                                const SizedBox(width: 6),
 
                                 // Compact ER icon button
-                                PixelButton(
-                                  backgroundColor: AtlasColors.vermilion,
+                                GlassHudButton(
+                                  backgroundColor: const Color(0xE0C93B37),
+                                  borderColor: const Color(0x66FFCECB),
                                   padding: const EdgeInsets.all(6.5),
                                   onTap: _openEmergencySheet,
                                   child: const Icon(
@@ -1143,33 +1151,27 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Flexible(
-                                  child: Container(
+                                  child: GlassHudPill(
                                     padding: const EdgeInsets.symmetric(
-                                      horizontal: 11,
+                                      horizontal: 12,
                                       vertical: 7,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: AtlasColors.paper.withValues(alpha: 0.95),
-                                      borderRadius: BorderRadius.circular(13),
-                                      border: Border.all(color: AtlasColors.cocoa, width: 2),
-                                      boxShadow: const [
-                                        BoxShadow(
-                                          color: AtlasColors.cocoa,
-                                          offset: Offset(0, 2.5),
-                                        ),
-                                      ],
                                     ),
                                     child: Text(
                                       '✋ Drag pets or items',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: AtlasText.body(size: 12.5, weight: FontWeight.w800),
+                                      style: AtlasText.body(
+                                        size: 12.5,
+                                        weight: FontWeight.w800,
+                                        color: Colors.white,
+                                      ),
                                     ),
                                   ),
                                 ),
                                 const SizedBox(width: 8),
-                                PixelButton(
-                                  backgroundColor: AtlasColors.matcha,
+                                GlassHudButton(
+                                  backgroundColor: const Color(0xE83D7C55),
+                                  borderColor: const Color(0x66A8F0C0),
                                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
                                   onTap: _roomController.exitDecorate,
                                   child: Text(
@@ -1186,38 +1188,43 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                           Positioned(
                             left: 10,
                             top: MediaQuery.sizeOf(context).height * 0.42,
-                            child: PixelButton(
-                              backgroundColor: AtlasColors.paper.withValues(alpha: 0.85),
+                            child: GlassHudButton(
                               padding: const EdgeInsets.all(7),
                               radius: 99,
                               onTap: () => widget.viewModel.cycleUnlockedRoom(-1),
-                              child: const Icon(Icons.chevron_left_rounded, size: 20),
+                              child: const Icon(
+                                Icons.chevron_left_rounded,
+                                size: 20,
+                                color: Colors.white,
+                              ),
                             ),
                           ),
                           Positioned(
                             right: 10,
                             top: MediaQuery.sizeOf(context).height * 0.42,
-                            child: PixelButton(
-                              backgroundColor: AtlasColors.paper.withValues(alpha: 0.85),
+                            child: GlassHudButton(
                               padding: const EdgeInsets.all(7),
                               radius: 99,
                               onTap: () => widget.viewModel.cycleUnlockedRoom(1),
-                              child: const Icon(Icons.chevron_right_rounded, size: 20),
+                              child: const Icon(
+                                Icons.chevron_right_rounded,
+                                size: 20,
+                                color: Colors.white,
+                              ),
                             ),
                           ),
                         ],
 
-                        // Bottom-Left Subtle Daily Micro-Tip / Live Mood Pill (Part 2D!)
+                        // Bottom-Left Subtle Daily Micro-Tip / Live Mood Pill
                         if (!_decorateMode)
                           Positioned(
-                            left: 14,
-                            bottom: 16,
+                            left: 12,
+                            bottom: 14,
                             child: state.hasUnseenDailyTip
-                                ? PixelButton(
-                                    backgroundColor: AtlasColors.paper.withValues(alpha: 0.94),
+                                ? GlassHudButton(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 11,
-                                      vertical: 7,
+                                      vertical: 8,
                                     ),
                                     onTap: _openDailyTipDialog,
                                     child: Row(
@@ -1225,36 +1232,32 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                                       children: [
                                         const Icon(
                                           Icons.lightbulb_outline_rounded,
-                                          size: 16,
-                                          color: AtlasColors.yuzu,
+                                          size: 15,
+                                          color: Color(0xFFF6C26B),
                                         ),
                                         const SizedBox(width: 5),
                                         Text(
                                           'Daily Tip',
                                           style: AtlasText.body(
-                                            size: 12.5,
+                                            size: 12,
                                             weight: FontWeight.w800,
+                                            color: Colors.white,
                                           ),
                                         ),
                                       ],
                                     ),
                                   )
-                                : Container(
+                                : GlassHudPill(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 11,
-                                      vertical: 6,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: AtlasColors.paper.withValues(alpha: 0.86),
-                                      borderRadius: BorderRadius.circular(12),
-                                      border: Border.all(color: AtlasColors.cocoa, width: 1.6),
+                                      vertical: 7,
                                     ),
                                     child: Text(
                                       '${activeCat.name} · $_liveStatus',
                                       style: AtlasText.body(
                                         size: 12,
-                                        weight: FontWeight.w800,
-                                        color: AtlasColors.inkSoft,
+                                        weight: FontWeight.w700,
+                                        color: const Color(0xFFEBE2D6),
                                       ),
                                     ),
                                   ),
@@ -1263,7 +1266,7 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                         // Bottom-Right 3 Clean Floating Game Actions: Care, Play, Build!
                         if (!_decorateMode)
                           Positioned(
-                            right: 14,
+                            right: 12,
                             bottom: 14,
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
@@ -1271,28 +1274,31 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                                 _FloatingRoomAction(
                                   icon: Icons.favorite_border_rounded,
                                   label: 'Care',
-                                  bg: AtlasColors.paper.withValues(alpha: 0.95),
-                                  fg: AtlasColors.matcha,
+                                  bg: const Color(0xCC171513),
+                                  fg: const Color(0xFF7BE0A0),
+                                  border: const Color(0x457BE0A0),
                                   badgeDot: !todayLog.allDone,
-                                  badgeColor: AtlasColors.matcha,
+                                  badgeColor: const Color(0xFF5DC482),
                                   onTap: _openCareSheet,
                                 ),
-                                const SizedBox(width: 8),
+                                const SizedBox(width: 7),
                                 _FloatingRoomAction(
                                   icon: Icons.pets_rounded,
                                   label: 'Play',
-                                  bg: AtlasColors.yuzu,
+                                  bg: const Color(0xE0C67F18),
                                   fg: Colors.white,
+                                  border: const Color(0x66FFE0A6),
                                   onTap: _openPlaySheet,
                                 ),
-                                const SizedBox(width: 8),
+                                const SizedBox(width: 7),
                                 _FloatingRoomAction(
                                   icon: Icons.chair_outlined,
                                   label: 'Build',
-                                  bg: AtlasColors.persimmon,
+                                  bg: const Color(0xE6C8532A),
                                   fg: Colors.white,
+                                  border: const Color(0x66FFCBB8),
                                   badgeDot: state.hasAffordableNewItem,
-                                  badgeColor: AtlasColors.yuzu,
+                                  badgeColor: const Color(0xFFFFD166),
                                   onTap: _roomController.enterDecorate,
                                 ),
                               ],
@@ -1352,12 +1358,17 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                 },
               ),
 
-              // AIRY NATIVE 5-TAB BOTTOM DOCK (with proper iPhone Home Indicator SafeArea)
+              // SLEEK ARCHITECTURAL 5-TAB BOTTOM DOCK (with proper iPhone Home Indicator SafeArea)
               Container(
-                decoration: const BoxDecoration(
-                  color: AtlasColors.paper,
+                decoration: BoxDecoration(
+                  color: _navIndex == 0 ? const Color(0xFF141210) : AtlasColors.paper,
                   border: Border(
-                    top: BorderSide(color: AtlasColors.cocoa, width: 2.2),
+                    top: BorderSide(
+                      color: _navIndex == 0
+                          ? const Color(0x28FFF2DC)
+                          : AtlasColors.cocoa.withValues(alpha: 0.18),
+                      width: 1.2,
+                    ),
                   ),
                 ),
                 child: SafeArea(
@@ -1368,30 +1379,35 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                         icon: Icons.cottage_outlined,
                         label: 'House',
                         selected: _navIndex == 0,
+                        darkMode: _navIndex == 0,
                         onTap: () => setState(() => _navIndex = 0),
                       ),
                       _BottomDockTab(
                         icon: Icons.biotech_outlined,
                         label: 'Inside',
                         selected: _navIndex == 1,
+                        darkMode: _navIndex == 0,
                         onTap: () => setState(() => _navIndex = 1),
                       ),
                       _BottomDockTab(
                         icon: Icons.auto_awesome_outlined,
                         label: 'Decode',
                         selected: _navIndex == 2,
+                        darkMode: _navIndex == 0,
                         onTap: () => setState(() => _navIndex = 2),
                       ),
                       _BottomDockTab(
                         icon: Icons.medical_services_outlined,
                         label: 'Checkup',
                         selected: _navIndex == 3,
+                        darkMode: _navIndex == 0,
                         onTap: () => setState(() => _navIndex = 3),
                       ),
                       _BottomDockTab(
                         icon: Icons.shield_outlined,
                         label: 'Care',
                         selected: _navIndex == 4,
+                        darkMode: _navIndex == 0,
                         onTap: () => setState(() => _navIndex = 4),
                       ),
                     ],
@@ -1413,6 +1429,7 @@ class _FloatingRoomAction extends StatelessWidget {
     required this.bg,
     required this.fg,
     required this.onTap,
+    this.border = const Color(0x38FFF4E0),
     this.badgeDot = false,
     this.badgeColor = AtlasColors.yuzu,
   });
@@ -1421,6 +1438,7 @@ class _FloatingRoomAction extends StatelessWidget {
   final String label;
   final Color bg;
   final Color fg;
+  final Color border;
   final VoidCallback onTap;
   final bool badgeDot;
   final Color badgeColor;
@@ -1430,34 +1448,35 @@ class _FloatingRoomAction extends StatelessWidget {
     return Stack(
       clipBehavior: Clip.none,
       children: [
-        PixelButton(
+        GlassHudButton(
           backgroundColor: bg,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          radius: 15,
+          borderColor: border,
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+          radius: 14,
           onTap: onTap,
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 17, color: fg),
+              Icon(icon, size: 16, color: fg),
               const SizedBox(width: 5),
               Text(
                 label,
-                style: AtlasText.body(size: 13, weight: FontWeight.w900, color: fg),
+                style: AtlasText.body(size: 12.5, weight: FontWeight.w800, color: fg),
               ),
             ],
           ),
         ),
         if (badgeDot)
           Positioned(
-            top: -3,
-            right: -3,
+            top: -2,
+            right: -2,
             child: Container(
-              width: 10,
-              height: 10,
+              width: 9,
+              height: 9,
               decoration: BoxDecoration(
                 color: badgeColor,
                 shape: BoxShape.circle,
-                border: Border.all(color: AtlasColors.cocoa, width: 1.5),
+                border: Border.all(color: const Color(0xFF171513), width: 1.5),
               ),
             ),
           ),
@@ -1570,15 +1589,21 @@ class _BottomDockTab extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.onTap,
+    this.darkMode = false,
   });
 
   final IconData icon;
   final String label;
   final bool selected;
+  final bool darkMode;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
+    final activeColor = darkMode ? const Color(0xFFF3B06B) : AtlasColors.persimmon;
+    final idleColor = darkMode ? const Color(0xFF9C948A) : AtlasColors.inkSoft;
+    final activeBg = darkMode ? const Color(0x1CF3B06B) : AtlasColors.persimmonSoft;
+
     return Expanded(
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -1589,9 +1614,9 @@ class _BottomDockTab extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 9),
           decoration: BoxDecoration(
-            color: selected ? AtlasColors.persimmonSoft : Colors.transparent,
+            color: selected ? activeBg : Colors.transparent,
             border: selected
-                ? const Border(top: BorderSide(color: AtlasColors.persimmon, width: 3))
+                ? Border(top: BorderSide(color: activeColor, width: 2.5))
                 : null,
           ),
           child: Column(
@@ -1600,7 +1625,7 @@ class _BottomDockTab extends StatelessWidget {
               Icon(
                 icon,
                 size: 21,
-                color: selected ? AtlasColors.persimmon : AtlasColors.inkSoft,
+                color: selected ? activeColor : idleColor,
               ),
               const SizedBox(height: 2),
               Text(
@@ -1608,7 +1633,7 @@ class _BottomDockTab extends StatelessWidget {
                 style: AtlasText.body(
                   size: 11.5,
                   weight: FontWeight.w800,
-                  color: selected ? AtlasColors.persimmon : AtlasColors.inkSoft,
+                  color: selected ? activeColor : idleColor,
                 ),
               ),
             ],

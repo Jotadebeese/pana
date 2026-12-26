@@ -11,6 +11,12 @@ import '../../../../domain/models/cat_entity.dart';
 import '../../../core/audio/pana_audio.dart';
 import '../../../core/theme/atlas_theme.dart';
 
+/// Exact lighting features used by the 3D X-Ray Anatomy scene.
+final _kPanaAnatomySceneFeatures = SceneFeatures.define(const {
+  SceneFeature.shadows,
+  SceneFeature.ambientOcclusion,
+});
+
 /// Interactive 3D "Inside My Cat" X-Ray & Organs Explorer.
 ///
 /// Renders the sculpted 3D anatomical model (`assets/models/cat_anatomy.glb`) in
@@ -98,50 +104,69 @@ class _CatAnatomy3DScreenState extends State<CatAnatomy3DScreen> {
     try {
       await Scene.initializeStaticResources();
       if (!mounted) return;
-      final scene = Scene();
-      if (kIsWeb) {
-        scene.renderQuality.tier = RenderQualityTier.medium;
-        scene.renderQuality.adaptive = true;
-      }
+      final scene = Scene()
+        ..features = _kPanaAnatomySceneFeatures
+        ..renderScale = kIsWeb ? 0.85 : 1.0
+        ..antiAliasingMode = kIsWeb ? AntiAliasingMode.fxaa : AntiAliasingMode.auto;
+      scene.renderQuality.tier =
+          kIsWeb ? RenderQualityTier.medium : RenderQualityTier.high;
+      scene.renderQuality.adaptive = true;
       _scene = scene;
 
       scene.root.add(_cameraNode);
 
-      // Rich clinical-cozy slate-celadon studio lighting so pale X-Ray shell & vivid organs pop!
+      // Deep Obsidian-Slate Medical Visualization Studio (Apple Vision Pro / NatGeo clarity!)
       scene.skybox = Skybox(
         GradientSkySource(
-          zenithColor: const Color(0xFF9EB3B6).toLinearRgb(),
-          horizonColor: const Color(0xFFD6DDD8).toLinearRgb(),
-          groundColor: const Color(0xFFBCC5BE).toLinearRgb(),
+          zenithColor: const Color(0xFF0A1018).toLinearRgb(),
+          horizonColor: const Color(0xFF152230).toLinearRgb(),
+          groundColor: const Color(0xFF0C131C).toLinearRgb(),
           sunDirection: vm.Vector3(0.45, 0.85, 0.55),
-          sunColor: vm.Vector3(2.1, 2.0, 1.85),
+          sunColor: vm.Vector3(1.5, 1.65, 1.85),
         ),
       );
-      scene.directionalLight = DirectionalLight(
-        direction: vm.Vector3(-0.35, -0.88, -0.45),
-        color: const Color(0xFFFFF8ED).toLinearRgb(),
-        intensity: 3.1,
-        castsShadow: true,
-        shadowSoftness: 0.10,
+      scene.hemisphereLight = HemisphereLight(
+        skyColor: const Color(0xFF8BB8D6).toLinearRgb(),
+        groundColor: const Color(0xFF283440).toLinearRgb(),
+        intensity: 0.65,
       );
+      scene.directionalLight = DirectionalLight(
+        direction: vm.Vector3(-0.35, -0.82, -0.45),
+        color: const Color(0xFFF2F7FF).toLinearRgb(),
+        intensity: 2.85,
+        castsShadow: true,
+        shadowCascadeCount: 1,
+        shadowMaxDistance: 5.5,
+        shadowMapResolution: kIsWeb ? 512 : 1024,
+        shadowDepthBias: 0.004,
+        shadowNormalBias: 0.012,
+        shadowSoftness: 0.08,
+      );
+      scene.environmentIntensity = 0.62;
       scene.environmentSettings = EnvironmentSettings(
-        toneMapping: ToneMappingMode.pbrNeutral,
-        exposure: 0.96,
+        toneMapping: ToneMappingMode.aces,
+        exposure: 1.04,
+        colorGradingEnabled: true,
+        contrast: 1.08,
+        saturation: 1.08,
         ambientOcclusionEnabled: true,
-        ambientOcclusionMethod: AmbientOcclusionMethod.groundTruth,
+        ambientOcclusionMethod: AmbientOcclusionMethod.obscurance,
         ambientOcclusionHalfResolution: true,
-        ambientOcclusionIntensity: 0.72,
+        ambientOcclusionIntensity: 0.85,
+        ambientOcclusionMultiBounce: 0.3,
         bloomEnabled: true,
-        bloomThreshold: 1.05,
-        bloomIntensity: 0.16,
-        bloomScatter: 0.60,
+        bloomThreshold: 0.90,
+        bloomIntensity: 0.22,
+        bloomScatter: 0.62,
+        vignetteEnabled: true,
+        vignetteIntensity: 0.26,
       );
 
-      // Grounded warm-stone turntable pedestal disc right under the cat's paws
+      // Sleek brushed dark-titanium turntable pedestal under the cat's paws
       final pedestalMat = PhysicallyBasedMaterial()
-        ..setBaseColor(const Color(0xFF96A4A2).toRgba())
-        ..roughnessFactor = 0.72
-        ..metallicFactor = 0.05;
+        ..setBaseColor(const Color(0xFF1D2936).toRgba())
+        ..roughnessFactor = 0.42
+        ..metallicFactor = 0.35;
       final pedestal = Node(
         name: 'AnatomyPedestal',
         localTransform: vm.Matrix4.translation(vm.Vector3(0, -0.022, 0)),
@@ -149,7 +174,9 @@ class _CatAnatomy3DScreenState extends State<CatAnatomy3DScreen> {
           CylinderGeometry(bottomRadius: 0.66, topRadius: 0.64, height: 0.04, radialSegments: 48),
           pedestalMat,
         ),
-      )..raycastable = false;
+      )
+        ..raycastable = false
+        ..shadowStatic = true;
       scene.root.add(pedestal);
 
       // Load our Blender-sculpted 3D feline anatomy model!
@@ -198,8 +225,8 @@ class _CatAnatomy3DScreenState extends State<CatAnatomy3DScreen> {
           final mat = p.material;
           if (mat is PhysicallyBasedMaterial) {
             mat.alphaMode = AlphaMode.blend;
-            final c = const Color(0xFFFFF4E6).toLinearRgba();
-            mat.baseColorFactor = vm.Vector4(c.x, c.y, c.z, _shellOpacity.clamp(0.0, 0.90));
+            final c = const Color(0xFFD5E6F2).toLinearRgba();
+            mat.baseColorFactor = vm.Vector4(c.x, c.y, c.z, _shellOpacity.clamp(0.0, 0.88));
           }
         }
       }
@@ -401,9 +428,9 @@ class _CatAnatomy3DScreenState extends State<CatAnatomy3DScreen> {
                 borderRadius: BorderRadius.circular(20),
                 child: Container(
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF3EFE4),
+                    color: const Color(0xFF0D141D),
                     borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: AtlasColors.cocoa, width: 2.2),
+                    border: Border.all(color: const Color(0xFF283645), width: 1.4),
                   ),
                   child: Stack(
                     fit: StackFit.expand,
@@ -419,11 +446,11 @@ class _CatAnatomy3DScreenState extends State<CatAnatomy3DScreen> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               const SizedBox(
-                                width: 28,
-                                height: 28,
+                                width: 26,
+                                height: 26,
                                 child: CircularProgressIndicator(
-                                  strokeWidth: 3,
-                                  color: AtlasColors.persimmon,
+                                  strokeWidth: 2.6,
+                                  color: Color(0xFF7EC8E3),
                                 ),
                               ),
                               const SizedBox(height: 10),
@@ -431,8 +458,8 @@ class _CatAnatomy3DScreenState extends State<CatAnatomy3DScreen> {
                                 'Preparing 3D X-Ray...',
                                 style: AtlasText.body(
                                   size: 12.5,
-                                  weight: FontWeight.w800,
-                                  color: AtlasColors.inkSoft,
+                                  weight: FontWeight.w700,
+                                  color: const Color(0xFFBFD2E2),
                                 ),
                               ),
                             ],
@@ -449,6 +476,7 @@ class _CatAnatomy3DScreenState extends State<CatAnatomy3DScreen> {
                                 onTapUp: _handleTap3D,
                                 child: SceneView(
                                   _scene!,
+                                  warmUp: !kIsWeb,
                                   onTick: _onTick,
                                   errorBuilder: (context, error, retry) =>
                                       _IllustratedAnatomyPlate(
@@ -461,17 +489,15 @@ class _CatAnatomy3DScreenState extends State<CatAnatomy3DScreen> {
                           },
                         ),
 
-                      // Live Vital Telemetry Pill (Top-Left inside viewport)
+                      // Live Vital Telemetry Pill (Top-Left inside obsidian studio)
                       Positioned(
                         top: 10,
                         left: 10,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                          decoration: BoxDecoration(
-                            color: AtlasColors.paper.withValues(alpha: 0.92),
-                            borderRadius: BorderRadius.circular(11),
-                            border: Border.all(color: AtlasColors.cocoa, width: 1.6),
-                          ),
+                        child: GlassHudPill(
+                          backgroundColor: const Color(0xCC111922),
+                          borderColor: const Color(0x3890C4E8),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          radius: 12,
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -479,14 +505,20 @@ class _CatAnatomy3DScreenState extends State<CatAnatomy3DScreen> {
                               const SizedBox(width: 4),
                               Text(
                                 '${widget.liveHeartRateBpm} BPM',
-                                style: AtlasText.pixel(size: 9, color: AtlasColors.vermilion),
+                                style: AtlasText.pixel(
+                                  size: 9,
+                                  color: const Color(0xFFFF7A7A),
+                                ),
                               ),
                               const SizedBox(width: 8),
                               const Text('💧', style: TextStyle(fontSize: 12)),
                               const SizedBox(width: 3),
                               Text(
                                 '${widget.cat.bladderFill}%',
-                                style: AtlasText.pixel(size: 9, color: AtlasColors.sky),
+                                style: AtlasText.pixel(
+                                  size: 9,
+                                  color: const Color(0xFF7EC8F2),
+                                ),
                               ),
                             ],
                           ),
@@ -500,10 +532,11 @@ class _CatAnatomy3DScreenState extends State<CatAnatomy3DScreen> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            PixelButton(
-                              backgroundColor: AtlasColors.paper.withValues(alpha: 0.94),
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                              radius: 10,
+                            GlassHudButton(
+                              backgroundColor: const Color(0xCC111922),
+                              borderColor: const Color(0x3890C4E8),
+                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                              radius: 11,
                               onTap: () {
                                 HapticFeedback.lightImpact();
                                 PanaAudio.instance.play(PanaSfx.feed);
@@ -512,14 +545,19 @@ class _CatAnatomy3DScreenState extends State<CatAnatomy3DScreen> {
                               },
                               child: Text(
                                 '🥣 Feed',
-                                style: AtlasText.body(size: 11.5, weight: FontWeight.w800),
+                                style: AtlasText.body(
+                                  size: 11.5,
+                                  weight: FontWeight.w800,
+                                  color: Colors.white,
+                                ),
                               ),
                             ),
                             const SizedBox(width: 6),
-                            PixelButton(
-                              backgroundColor: AtlasColors.paper.withValues(alpha: 0.94),
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                              radius: 10,
+                            GlassHudButton(
+                              backgroundColor: const Color(0xCC111922),
+                              borderColor: const Color(0x3890C4E8),
+                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                              radius: 11,
                               onTap: () {
                                 HapticFeedback.lightImpact();
                                 PanaAudio.instance.play(PanaSfx.water);
@@ -528,25 +566,27 @@ class _CatAnatomy3DScreenState extends State<CatAnatomy3DScreen> {
                               },
                               child: Text(
                                 '💧 Drink',
-                                style: AtlasText.body(size: 11.5, weight: FontWeight.w800),
+                                style: AtlasText.body(
+                                  size: 11.5,
+                                  weight: FontWeight.w800,
+                                  color: Colors.white,
+                                ),
                               ),
                             ),
                           ],
                         ),
                       ),
 
-                      // Bottom Floating Skin <-> X-Ray Slider inside viewport
+                      // Bottom Floating Skin <-> X-Ray Slider inside obsidian studio
                       Positioned(
                         left: 12,
                         right: 12,
                         bottom: 10,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: AtlasColors.paper.withValues(alpha: 0.93),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: AtlasColors.cocoa, width: 1.6),
-                          ),
+                        child: GlassHudPill(
+                          backgroundColor: const Color(0xCC111922),
+                          borderColor: const Color(0x3890C4E8),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+                          radius: 14,
                           child: Row(
                             children: [
                               Text(
@@ -554,7 +594,7 @@ class _CatAnatomy3DScreenState extends State<CatAnatomy3DScreen> {
                                 style: AtlasText.body(
                                   size: 11,
                                   weight: FontWeight.w800,
-                                  color: AtlasColors.persimmon,
+                                  color: const Color(0xFFF3B06B),
                                 ),
                               ),
                               Expanded(
@@ -572,8 +612,8 @@ class _CatAnatomy3DScreenState extends State<CatAnatomy3DScreen> {
                                     value: _shellOpacity,
                                     min: 0.0,
                                     max: 0.85,
-                                    activeColor: AtlasColors.persimmon,
-                                    inactiveColor: AtlasColors.paperDeep,
+                                    activeColor: const Color(0xFFF3B06B),
+                                    inactiveColor: const Color(0x40FFFFFF),
                                     onChanged: (v) {
                                       setState(() => _shellOpacity = v);
                                       _applyShellOpacity();
@@ -586,7 +626,7 @@ class _CatAnatomy3DScreenState extends State<CatAnatomy3DScreen> {
                                 style: AtlasText.body(
                                   size: 11,
                                   weight: FontWeight.w800,
-                                  color: AtlasColors.inkSoft,
+                                  color: const Color(0xFFB5C7D8),
                                 ),
                               ),
                             ],

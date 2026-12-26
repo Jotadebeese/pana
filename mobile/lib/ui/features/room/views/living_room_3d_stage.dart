@@ -14,6 +14,14 @@ import '../../../../domain/simulation/room_floor.dart';
 import '../../../core/audio/pana_audio.dart';
 import '../../../core/theme/atlas_theme.dart';
 
+/// Exact lighting features used by the 3D House scene so release builds compile
+/// only the minimal required shader variants.
+final _kPanaHouseSceneFeatures = SceneFeatures.define(const {
+  SceneFeature.shadows,
+  SceneFeature.ambientOcclusion,
+  SceneFeature.punctualLights,
+});
+
 enum RoomCameraMode {
   diorama('Room'),
   followCat('Close-Up');
@@ -227,23 +235,26 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
   final ValueNotifier<int> _overlayRepaint = ValueNotifier<int>(0);
   final math.Random _rng = math.Random();
 
-  // Camera state (smoothly damped every frame — vertically centered for 390x844 iPhone!)
+  // Intimate full-bleed Stray-style 3/4 interior camera (zero floating box void!)
   final Node _cameraNode = Node(name: 'HouseCamera');
   late final CameraComponent _cameraComp;
   RoomCameraMode _cameraMode = RoomCameraMode.diorama;
-  double _camAzimuth = 0.0;
-  double _camAzimuthGoal = 0.0;
-  double _camPolar = 0.54;
-  double _camPolarGoal = 0.54;
-  double _camDistance = 9.5;
-  double _camDistanceGoal = 9.5;
-  vm.Vector3 _camTarget = vm.Vector3(-0.18, 0.96, -0.05);
-  vm.Vector3 _camTargetGoal = vm.Vector3(-0.18, 0.96, -0.05);
-  double _pinchStartDistance = 9.5;
+  double _camAzimuth = 0.05;
+  double _camAzimuthGoal = 0.05;
+  double _camPolar = 0.27;
+  double _camPolarGoal = 0.27;
+  double _camDistance = 4.46;
+  double _camDistanceGoal = 4.46;
+  double _camFovDeg = 72.0;
+  double _camFovDegGoal = 72.0;
+  vm.Vector3 _camTarget = vm.Vector3(0.0, 0.70, -0.35);
+  vm.Vector3 _camTargetGoal = vm.Vector3(0.0, 0.70, -0.35);
+  double _pinchStartDistance = 4.46;
   Offset? _lastScaleFocal;
 
   bool _sceneReady = false;
   bool _gpuFallback = false;
+  bool _overlayHadContent = false;
   Size _viewSize = const Size(390, 760);
 
   // Scene graph containers
@@ -324,7 +335,7 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
     super.initState();
     widget.controller._attach(this);
     _cameraComp = CameraComponent(
-      projection: PerspectiveProjection(fovRadiansY: 54 * vm.degrees2Radians),
+      projection: PerspectiveProjection(fovRadiansY: 72 * vm.degrees2Radians),
       activateOnMount: true,
     );
     _cameraNode.addComponent(_cameraComp);
@@ -410,11 +421,13 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
     try {
       await Scene.initializeStaticResources();
       if (!mounted) return;
-      final scene = Scene();
-      if (kIsWeb) {
-        scene.renderQuality.tier = RenderQualityTier.medium;
-        scene.renderQuality.adaptive = true;
-      }
+      final scene = Scene()
+        ..features = _kPanaHouseSceneFeatures
+        ..renderScale = kIsWeb ? 0.85 : 1.0
+        ..antiAliasingMode = kIsWeb ? AntiAliasingMode.fxaa : AntiAliasingMode.auto;
+      scene.renderQuality.tier =
+          kIsWeb ? RenderQualityTier.medium : RenderQualityTier.high;
+      scene.renderQuality.adaptive = true;
       _scene = scene;
 
       scene.root.add(_cameraNode);
@@ -501,116 +514,155 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
     if (!_sceneReady || scene == null) return;
     final night = _isNightVisual;
     final sunset = _isSunsetVisual;
+    final shadowRes = kIsWeb ? 512 : 1024;
 
     if (night) {
+      // Moody Stray-inspired Tokyo twilight / moonlit apartment contrast
       scene.skybox = Skybox(
         GradientSkySource(
-          zenithColor: const Color(0xFF141B34).toLinearRgb(),
-          horizonColor: const Color(0xFF283458).toLinearRgb(),
-          groundColor: const Color(0xFF181C2E).toLinearRgb(),
-          sunDirection: vm.Vector3(-0.3, 0.7, -0.5),
-          sunColor: vm.Vector3(1.2, 1.35, 1.8),
+          zenithColor: const Color(0xFF0A101E).toLinearRgb(),
+          horizonColor: const Color(0xFF162238).toLinearRgb(),
+          groundColor: const Color(0xFF0C1018).toLinearRgb(),
+          sunDirection: vm.Vector3(-0.32, 0.65, -0.58),
+          sunColor: vm.Vector3(1.1, 1.3, 1.75),
         ),
       );
-      scene.directionalLight = DirectionalLight(
-        direction: vm.Vector3(0.35, -0.85, -0.40),
-        color: const Color(0xFFAEC8FF).toLinearRgb(),
-        intensity: 1.55,
-        castsShadow: true,
-        shadowSoftness: 0.12,
-        shadowAmbientStrength: 0.25,
+      scene.hemisphereLight = HemisphereLight(
+        skyColor: const Color(0xFF283E63).toLinearRgb(),
+        groundColor: const Color(0xFF5A3B22).toLinearRgb(),
+        intensity: 0.44,
       );
-      scene.environmentIntensity = 0.65;
+      scene.directionalLight = DirectionalLight(
+        direction: vm.Vector3(0.42, -0.78, -0.45),
+        color: const Color(0xFF9EBCFF).toLinearRgb(),
+        intensity: 1.65,
+        castsShadow: true,
+        shadowCascadeCount: 1,
+        shadowMaxDistance: 10.5,
+        shadowMapResolution: shadowRes,
+        shadowDepthBias: 0.004,
+        shadowNormalBias: 0.014,
+        shadowSoftness: 0.08,
+        shadowAmbientStrength: 0.18,
+      );
+      scene.environmentIntensity = 0.42;
       scene.environmentSettings = EnvironmentSettings(
         toneMapping: ToneMappingMode.aces,
         exposure: 0.96,
         colorGradingEnabled: true,
-        temperature: -0.08,
-        saturation: 1.12,
-        contrast: 1.06,
+        temperature: -0.06,
+        saturation: 1.04,
+        contrast: 1.10,
         ambientOcclusionEnabled: true,
-        ambientOcclusionMethod: AmbientOcclusionMethod.groundTruth,
+        ambientOcclusionMethod: AmbientOcclusionMethod.obscurance,
         ambientOcclusionHalfResolution: true,
-        ambientOcclusionIntensity: 0.85,
+        ambientOcclusionIntensity: 1.05,
+        ambientOcclusionRadius: 0.30,
+        ambientOcclusionMultiBounce: 0.35,
         bloomEnabled: true,
         bloomThreshold: 0.85,
-        bloomIntensity: 0.34,
-        bloomScatter: 0.72,
+        bloomIntensity: 0.28,
+        bloomScatter: 0.68,
         vignetteEnabled: true,
-        vignetteIntensity: 0.28,
+        vignetteIntensity: 0.32,
       );
     } else if (sunset) {
+      // Dramatic Stray golden-hour amber sunlight slashing across dark cedar & tatami
       scene.skybox = Skybox(
         GradientSkySource(
-          zenithColor: const Color(0xFFE08C6A).toLinearRgb(),
-          horizonColor: const Color(0xFFFAD1A6).toLinearRgb(),
-          groundColor: const Color(0xFFD5A687).toLinearRgb(),
-          sunDirection: vm.Vector3(-0.7, 0.32, -0.45),
-          sunColor: vm.Vector3(3.4, 2.0, 1.1),
+          zenithColor: const Color(0xFF2B283A).toLinearRgb(),
+          horizonColor: const Color(0xFFB56E4B).toLinearRgb(),
+          groundColor: const Color(0xFF241B17).toLinearRgb(),
+          sunDirection: vm.Vector3(-0.78, 0.28, -0.42),
+          sunColor: vm.Vector3(3.2, 1.85, 0.95),
         ),
       );
-      scene.directionalLight = DirectionalLight(
-        direction: vm.Vector3(0.65, -0.58, 0.32),
-        color: const Color(0xFFFFBC80).toLinearRgb(),
-        intensity: 3.6,
-        castsShadow: true,
-        shadowSoftness: 0.10,
+      scene.hemisphereLight = HemisphereLight(
+        skyColor: const Color(0xFF9482A6).toLinearRgb(),
+        groundColor: const Color(0xFFA86538).toLinearRgb(),
+        intensity: 0.40,
       );
-      scene.environmentIntensity = 1.05;
+      scene.directionalLight = DirectionalLight(
+        direction: vm.Vector3(0.72, -0.50, 0.34),
+        color: const Color(0xFFFFB272).toLinearRgb(),
+        intensity: 2.65,
+        castsShadow: true,
+        shadowCascadeCount: 1,
+        shadowMaxDistance: 10.5,
+        shadowMapResolution: shadowRes,
+        shadowDepthBias: 0.004,
+        shadowNormalBias: 0.014,
+        shadowSoftness: 0.06,
+      );
+      scene.environmentIntensity = 0.52;
       scene.environmentSettings = EnvironmentSettings(
         toneMapping: ToneMappingMode.aces,
-        exposure: 1.04,
+        exposure: 0.92,
         colorGradingEnabled: true,
-        temperature: 0.14,
-        saturation: 1.18,
-        contrast: 1.06,
+        temperature: 0.10,
+        saturation: 1.10,
+        contrast: 1.10,
         ambientOcclusionEnabled: true,
-        ambientOcclusionMethod: AmbientOcclusionMethod.groundTruth,
+        ambientOcclusionMethod: AmbientOcclusionMethod.obscurance,
         ambientOcclusionHalfResolution: true,
-        ambientOcclusionIntensity: 0.80,
+        ambientOcclusionIntensity: 1.0,
+        ambientOcclusionRadius: 0.28,
+        ambientOcclusionMultiBounce: 0.35,
         bloomEnabled: true,
-        bloomThreshold: 0.95,
+        bloomThreshold: 0.90,
         bloomIntensity: 0.24,
-        bloomScatter: 0.70,
+        bloomScatter: 0.66,
         vignetteEnabled: true,
-        vignetteIntensity: 0.16,
+        vignetteIntensity: 0.24,
       );
     } else {
-      // Crisp, warm sunlit Kyoto morning/day diorama look!
+      // Cinematic late-morning Kyoto apartment: rich Stray chiaroscuro + warm wood bounce
       scene.skybox = Skybox(
         GradientSkySource(
-          zenithColor: const Color(0xFFCDE2EC).toLinearRgb(),
-          horizonColor: const Color(0xFFF6EFE0).toLinearRgb(),
-          groundColor: const Color(0xFFE8DAC4).toLinearRgb(),
-          sunDirection: vm.Vector3(-0.55, 0.75, 0.35),
-          sunColor: vm.Vector3(3.2, 2.9, 2.3),
+          zenithColor: const Color(0xFF3E556B).toLinearRgb(),
+          horizonColor: const Color(0xFFBAC8CE).toLinearRgb(),
+          groundColor: const Color(0xFF26201B).toLinearRgb(),
+          sunDirection: vm.Vector3(-0.62, 0.56, 0.32),
+          sunColor: vm.Vector3(2.9, 2.55, 2.05),
         ),
       );
-      scene.directionalLight = DirectionalLight(
-        direction: vm.Vector3(0.48, -0.86, -0.28),
-        color: const Color(0xFFFFF5E2).toLinearRgb(),
-        intensity: 3.5,
-        castsShadow: true,
-        shadowSoftness: 0.08,
+      scene.hemisphereLight = HemisphereLight(
+        skyColor: const Color(0xFFC2D6E6).toLinearRgb(),
+        groundColor: const Color(0xFF9C7654).toLinearRgb(),
+        intensity: 0.42,
       );
-      scene.environmentIntensity = 1.12;
+      scene.directionalLight = DirectionalLight(
+        direction: vm.Vector3(0.62, -0.72, -0.26),
+        color: const Color(0xFFFFE6C2).toLinearRgb(),
+        intensity: 2.55,
+        castsShadow: true,
+        shadowCascadeCount: 1,
+        shadowMaxDistance: 10.5,
+        shadowMapResolution: shadowRes,
+        shadowDepthBias: 0.004,
+        shadowNormalBias: 0.014,
+        shadowSoftness: 0.06,
+      );
+      scene.environmentIntensity = 0.52;
       scene.environmentSettings = EnvironmentSettings(
         toneMapping: ToneMappingMode.aces,
-        exposure: 1.04,
+        exposure: 0.90,
         colorGradingEnabled: true,
-        temperature: 0.06,
-        saturation: 1.14,
-        contrast: 1.04,
+        temperature: 0.05,
+        saturation: 1.10,
+        contrast: 1.10,
         ambientOcclusionEnabled: true,
-        ambientOcclusionMethod: AmbientOcclusionMethod.groundTruth,
+        ambientOcclusionMethod: AmbientOcclusionMethod.obscurance,
         ambientOcclusionHalfResolution: true,
-        ambientOcclusionIntensity: 0.78,
+        ambientOcclusionIntensity: 1.0,
+        ambientOcclusionRadius: 0.28,
+        ambientOcclusionMultiBounce: 0.35,
         bloomEnabled: true,
-        bloomThreshold: 1.02,
-        bloomIntensity: 0.18,
-        bloomScatter: 0.65,
+        bloomThreshold: 0.94,
+        bloomIntensity: 0.20,
+        bloomScatter: 0.62,
         vignetteEnabled: true,
-        vignetteIntensity: 0.14,
+        vignetteIntensity: 0.24,
       );
     }
   }
@@ -724,23 +776,52 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
   void _syncItemGlowLights() {
     if (!_sceneReady) return;
     _lightsContainer.removeAll();
-    final intensityMul = _isNightVisual ? 2.4 : (_isSunsetVisual ? 1.4 : 0.75);
+    final night = _isNightVisual;
+    final sunset = _isSunsetVisual;
+    var lightCount = 0;
+
+    void addWarmPoint(String name, vm.Vector3 pos, Color color, double intensity, double range) {
+      if (lightCount >= 5) return;
+      lightCount++;
+      final light = PointLight(
+        color: color.toLinearRgb(),
+        intensity: intensity,
+        range: range,
+        castsShadow: false,
+      );
+      final lNode = Node(
+        name: name,
+        localTransform: vm.Matrix4.translation(pos),
+      )..addComponent(PointLightComponent(light));
+      _lightsContainer.add(lNode);
+    }
+
+    // 1. Built-in architectural practical warm lamps (gives every room rich Stray pools of light!)
+    final roomIntensity = night ? 3.2 : (sunset ? 2.1 : 1.15);
+    switch (widget.household.activeRoomId) {
+      case HouseRoomId.livingRoom:
+        addWarmPoint('ArchLamp_Pendant', vm.Vector3(0.0, 2.55, -0.25), const Color(0xFFFFC580), roomIntensity, 5.2);
+        addWarmPoint('ArchLamp_Garden', vm.Vector3(-2.35, 1.05, -0.65), const Color(0xFFFFAF60), night ? 2.6 : 1.1, 3.8);
+      case HouseRoomId.sakuraGarden:
+        addWarmPoint('ArchLamp_Toro', vm.Vector3(-1.85, 1.15, -1.25), const Color(0xFFFFB464), night ? 3.4 : 1.5, 4.6);
+        addWarmPoint('ArchLamp_Eaves', vm.Vector3(0.8, 2.55, 0.2), const Color(0xFFFFD199), roomIntensity * 0.85, 5.0);
+      case HouseRoomId.teaKitchen:
+        addWarmPoint('ArchLamp_Counter', vm.Vector3(0.0, 2.25, -1.35), const Color(0xFFFFBE76), roomIntensity * 1.1, 4.8);
+      case HouseRoomId.atticLoft:
+        addWarmPoint('ArchLamp_Desk', vm.Vector3(1.45, 1.45, -1.25), const Color(0xFFFFBC70), roomIntensity, 4.4);
+      case HouseRoomId.moonStudy:
+        addWarmPoint('ArchLamp_Sconce', vm.Vector3(1.65, 1.85, -1.45), const Color(0xFFFFB562), 3.6, 4.8);
+        addWarmPoint('ArchLamp_Moon', vm.Vector3(0.0, 1.75, -1.85), const Color(0xFF7CA8FF), 2.2, 4.4);
+    }
+
+    // 2. Placed glowing furniture (kotatsu, andon lantern, bamboo lamp, hibachi)
+    final itemIntensity = night ? 2.6 : (sunset ? 1.5 : 0.85);
     for (final id in widget.household.placedItems) {
       final meta = kRoomItemMap[id]!;
       if (!meta.hasWarmGlow) continue;
       final pos = widget.household.itemPos(id);
       final (wx, wz) = _floor.toWorldXZ(pos.x, pos.y);
-      final light = PointLight(
-        color: const Color(0xFFFFB866).toLinearRgb(),
-        intensity: intensityMul,
-        range: 2.6,
-        castsShadow: false,
-      );
-      final lNode = Node(
-        name: 'Glow_${id.id}',
-        localTransform: vm.Matrix4.translation(vm.Vector3(wx, 0.55, wz)),
-      )..addComponent(PointLightComponent(light));
-      _lightsContainer.add(lNode);
+      addWarmPoint('Glow_${id.id}', vm.Vector3(wx, 0.55, wz), const Color(0xFFFFB260), itemIntensity, 2.8);
     }
   }
 
@@ -768,7 +849,7 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
           if (!mounted) return;
           if (!_roomCats.any((c) => c.id == entity.id)) return;
           final rootNode = Node(name: 'CatRoot_${entity.id}')
-            ..scale = vm.Vector3.all(1.18)
+            ..scale = vm.Vector3.all(1.12)
             ..add(modelNode);
           _catsContainer.add(rootNode);
           _catRigs[entity.id] = _CatRig3D(
@@ -962,24 +1043,33 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
     }
   }
 
+  double _portraitAwareWideFov() {
+    final aspect = _viewSize.height > 1 ? (_viewSize.width / _viewSize.height) : 0.5;
+    return aspect < 0.72 ? 72.0 : 52.0;
+  }
+
   void _applyPlayCameraGoal() {
     if (_cameraMode == RoomCameraMode.followCat) {
-      _camDistanceGoal = 2.15;
-      _camPolarGoal = 0.34;
+      _camDistanceGoal = 1.52;
+      _camPolarGoal = 0.20;
+      _camFovDegGoal = 48.0;
     } else {
-      final leftBias = widget.household.activeRoomId == HouseRoomId.livingRoom ? -0.18 : 0.0;
-      _camTargetGoal = vm.Vector3(leftBias, 0.96, -0.05);
-      _camDistanceGoal = 9.5;
-      _camPolarGoal = 0.54;
-      _camAzimuthGoal = _camAzimuthGoal.clamp(-0.55, 0.55);
+      _camTargetGoal = vm.Vector3(0.0, 0.70, -0.35);
+      _camDistanceGoal = 4.46;
+      _camPolarGoal = 0.27;
+      _camAzimuthGoal = _camAzimuthGoal.clamp(-0.36, 0.36);
+      _camFovDegGoal = _portraitAwareWideFov();
     }
   }
 
   void _applyArchitectCameraGoal() {
-    _camTargetGoal = vm.Vector3(0.0, 0.28, 0.35);
-    _camDistanceGoal = 8.9;
-    _camPolarGoal = 1.04;
+    // Eye sits at Y ≈ 2.91m — strictly below all 3.35m ceiling rafters so
+    // Build Mode always has a 100% unobstructed view of the entire floor!
+    _camTargetGoal = vm.Vector3(0.0, 0.12, -0.25);
+    _camDistanceGoal = 4.55;
+    _camPolarGoal = 0.66;
     _camAzimuthGoal = 0.0;
+    _camFovDegGoal = _portraitAwareWideFov();
   }
 
   void _toggleCameraMode() {
@@ -995,11 +1085,15 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
 
   void _resetCamera() {
     _cameraMode = RoomCameraMode.diorama;
-    _camAzimuthGoal = 0.0;
+    _camAzimuthGoal = 0.05;
     _applyPlayCameraGoal();
   }
 
   void _writeCameraTransform() {
+    final proj = _cameraComp.projection;
+    if (proj is PerspectiveProjection) {
+      proj.fovRadiansY = _camFovDeg * vm.degrees2Radians;
+    }
     final cosP = math.cos(_camPolar);
     final eye = _camTarget +
         vm.Vector3(
@@ -1143,9 +1237,20 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
       rig.updateAnimation(desiredClip, safeDt, speedScale: speedScale);
     }
 
-    // 4. Update dynamic 3D items (rolling toy, wiggling furniture, bouncing treats)
-    for (final id in _itemNodes.keys) {
+    // 4. Update ONLY dynamic 3D items (rolling toy, wiggling items, dragged item)
+    if (_rollingToy != null && _itemNodes.containsKey(RoomItemId.toy)) {
+      _positionSingleItem(RoomItemId.toy);
+    }
+    if (_itemWiggles.isNotEmpty) {
+      for (final id in _itemWiggles.keys) {
+        _positionSingleItem(id);
+      }
+    }
+    for (final id in doneWiggles) {
       _positionSingleItem(id);
+    }
+    if (widget.decorateMode && _dragTarget?.itemId != null) {
+      _positionSingleItem(_dragTarget!.itemId!);
     }
     for (final tr in _treats) {
       final node = _treatNodes[tr.id];
@@ -1192,12 +1297,13 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
         orElse: () => _simCats.first,
       );
       final (ax, az) = _floor.toWorldXZ(active.x, active.y);
-      _camTargetGoal = vm.Vector3(ax, 0.32 + active.worldY, az);
+      _camTargetGoal = vm.Vector3(ax, 0.25 + active.worldY, az);
     }
     final lerpT = (1.0 - math.exp(-7.5 * safeDt)).clamp(0.0, 1.0);
     _camAzimuth += (_camAzimuthGoal - _camAzimuth) * lerpT;
     _camPolar += (_camPolarGoal - _camPolar) * lerpT;
     _camDistance += (_camDistanceGoal - _camDistance) * lerpT;
+    _camFovDeg += (_camFovDegGoal - _camFovDeg) * lerpT;
     _camTarget = _camTarget + (_camTargetGoal - _camTarget) * lerpT;
     _writeCameraTransform();
 
@@ -1229,7 +1335,15 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
       }
     }
 
-    _overlayRepaint.value++;
+    // Only trigger 2D overlay repaint when active bubbles, particles, or rub rings exist!
+    final hasOverlayContent = _particles.isNotEmpty ||
+        _rubbedCatId != null ||
+        (_clockSec < _bubbleUntil && _bubbleText != null) ||
+        _simCats.any((c) => c.emoteText != null && c.emoteText!.isNotEmpty);
+    if (hasOverlayContent || _overlayHadContent) {
+      _overlayHadContent = hasOverlayContent;
+      _overlayRepaint.value++;
+    }
   }
 
   void _spawnParticle3D(vm.Vector3 pos, String text, Color color, {double size = 15}) {
@@ -1516,8 +1630,10 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
     _lastScaleFocal = details.localFocalPoint;
 
     if (details.pointerCount >= 2 || (details.scale - 1.0).abs() > 0.02) {
-      _camDistanceGoal = (_pinchStartDistance / details.scale.clamp(0.4, 2.8)).clamp(2.4, 12.2);
-      _camAzimuthGoal = (_camAzimuthGoal - delta.dx * 0.005).clamp(-0.72, 0.72);
+      final minD = widget.decorateMode ? 4.2 : 1.35;
+      final maxD = widget.decorateMode ? 7.6 : 5.35;
+      _camDistanceGoal = (_pinchStartDistance / details.scale.clamp(0.4, 2.8)).clamp(minD, maxD);
+      _camAzimuthGoal = (_camAzimuthGoal - delta.dx * 0.005).clamp(-0.46, 0.46);
       return;
     }
     _handlePanUpdate(DragUpdateDetails(
@@ -1589,8 +1705,11 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
 
   void _handlePanUpdate(DragUpdateDetails details) {
     if (_isOrbiting) {
-      _camAzimuthGoal = (_camAzimuthGoal - details.delta.dx * 0.0065).clamp(-0.68, 0.68);
-      _camPolarGoal = (_camPolarGoal + details.delta.dy * 0.0055).clamp(0.24, 1.15);
+      final azLim = widget.decorateMode ? 0.55 : 0.42;
+      final minPol = widget.decorateMode ? 0.52 : 0.16;
+      final maxPol = widget.decorateMode ? 1.06 : 0.78;
+      _camAzimuthGoal = (_camAzimuthGoal - details.delta.dx * 0.006).clamp(-azLim, azLim);
+      _camPolarGoal = (_camPolarGoal + details.delta.dy * 0.005).clamp(minPol, maxPol);
       return;
     }
 
@@ -1699,26 +1818,26 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
               )
             else if (!_sceneReady)
               Container(
-                color: const Color(0xFFF5EFE2),
+                color: const Color(0xFF141210),
                 child: Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       const SizedBox(
-                        width: 30,
-                        height: 30,
+                        width: 28,
+                        height: 28,
                         child: CircularProgressIndicator(
-                          strokeWidth: 3,
-                          color: AtlasColors.persimmon,
+                          strokeWidth: 2.6,
+                          color: Color(0xFFE8A45C),
                         ),
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 12),
                       Text(
                         'Preparing 3D House...',
                         style: AtlasText.body(
                           size: 13,
-                          weight: FontWeight.w800,
-                          color: AtlasColors.inkSoft,
+                          weight: FontWeight.w700,
+                          color: const Color(0xFFDCD3C8),
                         ),
                       ),
                     ],
@@ -1735,9 +1854,37 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
                 onDoubleTap: _resetCamera,
                 child: SceneView(
                   _scene!,
+                  warmUp: !kIsWeb,
                   onTick: _onSceneTick,
+                  loadingBuilder: (context, progress) => Container(
+                    color: const Color(0xFF141210),
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const SizedBox(
+                            width: 26,
+                            height: 26,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.5,
+                              color: Color(0xFFE8A45C),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            'Warming shaders...',
+                            style: AtlasText.body(
+                              size: 12.5,
+                              weight: FontWeight.w700,
+                              color: const Color(0xFFDCD3C8),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                   errorBuilder: (context, error, retry) => Container(
-                    color: const Color(0xFFF3ECE0),
+                    color: const Color(0xFF141210),
                     child: Image.asset(_roomSpec.bgAsset, fit: BoxFit.cover),
                   ),
                 ),
@@ -1768,9 +1915,8 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    PixelButton(
-                      backgroundColor: AtlasColors.paper.withValues(alpha: 0.90),
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                    GlassHudButton(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                       radius: 12,
                       onTap: _toggleCameraMode,
                       child: Row(
@@ -1781,21 +1927,26 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
                                 ? Icons.zoom_out_map_rounded
                                 : Icons.center_focus_strong_rounded,
                             size: 15,
-                            color: AtlasColors.persimmon,
+                            color: const Color(0xFFF3B06B),
                           ),
-                          const SizedBox(width: 4),
+                          const SizedBox(width: 5),
                           Text(
                             _cameraMode == RoomCameraMode.followCat ? 'Room' : 'Follow',
-                            style: AtlasText.body(size: 11.5, weight: FontWeight.w800),
+                            style: AtlasText.body(
+                              size: 11.5,
+                              weight: FontWeight.w800,
+                              color: Colors.white,
+                            ),
                           ),
                         ],
                       ),
                     ),
                     if (hasLitter && litterMessCount > 0) ...[
                       const SizedBox(height: 6),
-                      PixelButton(
-                        backgroundColor: AtlasColors.matcha,
-                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                      GlassHudButton(
+                        backgroundColor: const Color(0xE03A7550),
+                        borderColor: const Color(0x66A8F0C0),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                         radius: 12,
                         onTap: widget.onTapLitter,
                         child: Row(
@@ -1826,9 +1977,10 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
                 left: 0,
                 right: 0,
                 child: Center(
-                  child: PixelButton(
-                    backgroundColor: AtlasColors.vermilion,
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                  child: GlassHudButton(
+                    backgroundColor: const Color(0xE8B9322F),
+                    borderColor: const Color(0x66FFCCC9),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                     onTap: () {
                       final id = _dragTarget!.itemId!;
                       setState(() => _dragTarget = null);
@@ -1850,13 +2002,10 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
                 left: 16,
                 right: 16,
                 child: Center(
-                  child: Container(
+                  child: GlassHudPill(
+                    backgroundColor: const Color(0xE6B9322F),
+                    borderColor: const Color(0x77FFD5D2),
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: AtlasColors.vermilion,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: AtlasColors.cocoa, width: 2),
-                    ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -1868,7 +2017,7 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
                         GestureDetector(
                           onTap: _toggleLaser,
                           child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                             decoration: BoxDecoration(
                               color: Colors.white,
                               borderRadius: BorderRadius.circular(7),
@@ -1897,20 +2046,18 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
                 right: 22,
                 child: IgnorePointer(
                   child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                      decoration: BoxDecoration(
-                        color: AtlasColors.paper.withValues(alpha: 0.96),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: AtlasColors.cocoa, width: 2),
-                        boxShadow: const [
-                          BoxShadow(color: AtlasColors.cocoa, offset: Offset(0, 3)),
-                        ],
-                      ),
+                    child: GlassHudPill(
+                      backgroundColor: const Color(0xE6181614),
+                      borderColor: const Color(0x55F3B06B),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                       child: Text(
                         _bannerText!,
                         textAlign: TextAlign.center,
-                        style: AtlasText.body(size: 13, weight: FontWeight.w900),
+                        style: AtlasText.body(
+                          size: 13,
+                          weight: FontWeight.w800,
+                          color: Colors.white,
+                        ),
                       ),
                     ),
                   ),
@@ -2019,29 +2166,29 @@ class _Projected3DOverlayPainter extends CustomPainter {
           style: const TextStyle(
             fontSize: 12,
             fontWeight: FontWeight.w800,
-            color: AtlasColors.ink,
+            color: Color(0xFFFDF7EE),
           ),
         ),
         textDirection: TextDirection.ltr,
       )..layout(maxWidth: 180);
 
-      final w = tp.width + 18;
+      final w = tp.width + 20;
       final h = tp.height + 10;
       final bx = (pt.dx - w / 2).clamp(10.0, size.width - w - 10.0);
       final by = (pt.dy - h - 6).clamp(64.0, size.height - h - 90.0);
       final rrect = RRect.fromRectAndRadius(
         Rect.fromLTWH(bx, by, w, h),
-        const Radius.circular(11),
+        const Radius.circular(12),
       );
-      canvas.drawRRect(rrect, Paint()..color = AtlasColors.paper.withValues(alpha: 0.95));
+      canvas.drawRRect(rrect, Paint()..color = const Color(0xD8171513));
       canvas.drawRRect(
         rrect,
         Paint()
-          ..color = AtlasColors.cocoa
+          ..color = const Color(0x45FFF2DC)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.8,
+          ..strokeWidth = 1.1,
       );
-      tp.paint(canvas, Offset(bx + 9, by + 5));
+      tp.paint(canvas, Offset(bx + 10, by + 5));
     }
   }
 
