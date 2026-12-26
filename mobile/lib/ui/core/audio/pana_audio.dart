@@ -10,7 +10,10 @@ enum PanaSfx {
   water('audio/water.wav', 0.55),
   bounce('audio/bounce.wav', 0.50),
   unlock('audio/unlock.wav', 0.65),
-  bonk('audio/bonk.wav', 0.55);
+  bonk('audio/bonk.wav', 0.55),
+  litterDig('audio/litter_dig.wav', 0.48),
+  scoop('audio/scoop.wav', 0.55),
+  heartbeat('audio/heartbeat.wav', 0.45);
 
   const PanaSfx(this.assetPath, this.volume);
   final String assetPath;

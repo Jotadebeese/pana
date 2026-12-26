@@ -16,6 +16,55 @@ enum DailyTaskKey {
 
 const int kDailyAllDoneBonus = 10;
 const int kMaxCats = 4;
+const int kMaxLitterWastesPerRoom = 6;
+
+enum LitterWasteKind {
+  pee('pee'),
+  poop('poop');
+
+  const LitterWasteKind(this.id);
+  final String id;
+
+  static LitterWasteKind fromId(String? value) =>
+      value == 'poop' ? LitterWasteKind.poop : LitterWasteKind.pee;
+}
+
+/// Persistent 3D pee clump or poop cluster inside a room's litter box sand bed.
+class LitterWaste {
+  const LitterWaste({
+    required this.id,
+    required this.roomId,
+    required this.kind,
+    required this.localX,
+    required this.localZ,
+    required this.createdAtMs,
+  });
+
+  factory LitterWaste.fromJson(Map<String, dynamic> json) => LitterWaste(
+        id: (json['id'] as String?) ?? 'waste-0',
+        roomId: HouseRoomId.fromId(json['roomId'] as String?),
+        kind: LitterWasteKind.fromId(json['kind'] as String?),
+        localX: ((json['localX'] as num?)?.toDouble() ?? 0.0).clamp(-0.22, 0.22),
+        localZ: ((json['localZ'] as num?)?.toDouble() ?? 0.0).clamp(-0.16, 0.16),
+        createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
+      );
+
+  final String id;
+  final HouseRoomId roomId;
+  final LitterWasteKind kind;
+  final double localX;
+  final double localZ;
+  final int createdAtMs;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'roomId': roomId.id,
+        'kind': kind.id,
+        'localX': localX,
+        'localZ': localZ,
+        'createdAtMs': createdAtMs,
+      };
+}
 
 class DailyCareLog {
   const DailyCareLog({
@@ -159,6 +208,7 @@ class HouseholdState {
     required this.timeMode,
     required this.soundMuted,
     required this.seenTipDates,
+    this.litterWastes = const [],
   });
 
   factory HouseholdState.initial() {
@@ -275,6 +325,11 @@ class HouseholdState {
         .whereType<String>()
         .toList();
 
+    final litterWastes = ((json['litterWastes'] as List<dynamic>?) ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(LitterWaste.fromJson)
+        .toList(growable: false);
+
     return HouseholdState(
       houseName: ((json['houseName'] as String?) ?? '${cats.first.name}’s House').trim(),
       cats: cats,
@@ -291,6 +346,7 @@ class HouseholdState {
       timeMode: TimeOfDayMode.fromId(json['timeMode'] as String?),
       soundMuted: json['soundMuted'] == true,
       seenTipDates: seenTips,
+      litterWastes: litterWastes,
     );
   }
 
@@ -309,6 +365,15 @@ class HouseholdState {
   final TimeOfDayMode timeMode;
   final bool soundMuted;
   final List<String> seenTipDates;
+  final List<LitterWaste> litterWastes;
+
+  List<LitterWaste> litterWastesInRoom([HouseRoomId? roomId]) {
+    final target = roomId ?? activeRoomId;
+    return [
+      for (final w in litterWastes)
+        if (w.roomId == target) w,
+    ];
+  }
 
   CatEntity get activeCat =>
       cats.firstWhere((c) => c.id == activeCatId, orElse: () => cats.first);
@@ -390,6 +455,7 @@ class HouseholdState {
     TimeOfDayMode? timeMode,
     bool? soundMuted,
     List<String>? seenTipDates,
+    List<LitterWaste>? litterWastes,
   }) {
     return HouseholdState(
       houseName: houseName ?? this.houseName,
@@ -407,6 +473,7 @@ class HouseholdState {
       timeMode: timeMode ?? this.timeMode,
       soundMuted: soundMuted ?? this.soundMuted,
       seenTipDates: seenTipDates ?? this.seenTipDates,
+      litterWastes: litterWastes ?? this.litterWastes,
     );
   }
 
@@ -434,5 +501,6 @@ class HouseholdState {
         'timeMode': timeMode.id,
         'soundMuted': soundMuted,
         'seenTipDates': seenTipDates,
+        'litterWastes': [for (final w in litterWastes) w.toJson()],
       };
 }

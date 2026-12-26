@@ -95,6 +95,8 @@ class HouseRoomSpec {
   final bool hasSakura;
   final bool hasWallShelf;
 
+  String get modelAsset => 'assets/models/room_${id.id}.glb';
+
   /// Perspective walkable floor trapezoid in normalized 0..1 coordinates.
   final double floorTopY;
   final double floorBottomY;
@@ -126,7 +128,7 @@ const List<HouseRoomSpec> kHouseRooms = [
     backRightX: 0.88,
     frontLeftX: 0.10,
     frontRightX: 0.90,
-    starterItems: [RoomItemId.food, RoomItemId.water, RoomItemId.toy],
+    starterItems: [RoomItemId.food, RoomItemId.water, RoomItemId.toy, RoomItemId.litter],
   ),
   HouseRoomSpec(
     id: HouseRoomId.sakuraGarden,
@@ -326,6 +328,57 @@ class RoomItemMeta {
   final bool isRug;
   final bool hasWarmGlow;
   final bool emitsMusic;
+
+  String get modelAsset => 'assets/models/items/${id.id}.glb';
+
+  /// Physical 3D collision radius on the room floor (meters) so cats steer around
+  /// furniture and rolling toys bounce off solids without clipping.
+  double get collisionRadius {
+    if (isRug) return 0.0;
+    return switch (id) {
+      RoomItemId.kotatsu => 0.56,
+      RoomItemId.bookshelf => 0.44,
+      RoomItemId.cattree => 0.38,
+      RoomItemId.teatable => 0.40,
+      RoomItemId.tunnel => 0.38,
+      RoomItemId.litter => 0.38,
+      RoomItemId.box ||
+      RoomItemId.bed ||
+      RoomItemId.wickerBed ||
+      RoomItemId.cloudBed ||
+      RoomItemId.zabuton => 0.34,
+      RoomItemId.vinylPlayer || RoomItemId.bambooBowls || RoomItemId.autoFeeder => 0.30,
+      RoomItemId.toy => 0.16,
+      _ => 0.24,
+    };
+  }
+
+  /// Target resting Y height (meters) when a cat interacts inside/atop this item.
+  double get interactHeight {
+    return switch (id) {
+      RoomItemId.cattree => 1.15,
+      RoomItemId.bed ||
+      RoomItemId.wickerBed ||
+      RoomItemId.cloudBed ||
+      RoomItemId.zabuton ||
+      RoomItemId.box => 0.06,
+      RoomItemId.litter => 0.045,
+      _ => 0.0,
+    };
+  }
+
+  /// Whether the cat walks onto/inside the object's center when interacting with it.
+  bool get catEntersCenter {
+    return isRug ||
+        id == RoomItemId.litter ||
+        id == RoomItemId.cattree ||
+        id == RoomItemId.box ||
+        id == RoomItemId.bed ||
+        id == RoomItemId.wickerBed ||
+        id == RoomItemId.cloudBed ||
+        id == RoomItemId.zabuton ||
+        id == RoomItemId.tunnel;
+  }
 }
 
 const List<RoomItemMeta> kRoomItems = [
@@ -586,7 +639,7 @@ const List<RoomItemMeta> kRoomItems = [
     spriteAsset: 'assets/sprites/prop-fountain.webp',
     cost: 0,
     widthFraction: 0.16,
-    defaultPos: RoomPos(0.79, 0.67),
+    defaultPos: RoomPos(0.79, 0.64),
     isFurniture: false,
     interaction: ItemInteraction.drink,
     catOffsetX: -0.15,
@@ -645,12 +698,12 @@ const List<RoomItemMeta> kRoomItems = [
     category: ItemCategory.care,
     label: 'Litter Tray',
     shortLabel: 'Litter',
-    description: 'Tidy litter tray — tap anytime to log daily check.',
+    description: 'Tidy litter tray — tap anytime to scoop clean or check.',
     reaction: 'Clean litter box checked!',
     spriteAsset: 'assets/sprites/prop-litter.webp',
     cost: 0,
     widthFraction: 0.16,
-    defaultPos: RoomPos(0.83, 0.62),
+    defaultPos: RoomPos(0.24, 0.63),
     isFurniture: false,
     interaction: ItemInteraction.litter,
     catOffsetX: -0.11,
@@ -855,6 +908,7 @@ const List<RoomItemId> kDefaultPlacedItems = [
   RoomItemId.food,
   RoomItemId.water,
   RoomItemId.toy,
+  RoomItemId.litter,
 ];
 
 const List<RoomPos> kDefaultCatSpots = [

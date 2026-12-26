@@ -20,6 +20,8 @@ enum CatCoat {
     return CatCoat.tabby;
   }
 
+  String get modelAsset => 'assets/models/cat_$id.glb';
+
   String spriteAsset(CatPose pose) {
     final suffix = switch (pose) {
       CatPose.sit => '',
@@ -46,6 +48,27 @@ enum CatPose {
   eat,
   pounce,
   sleep,
+}
+
+/// Exact 14 skeletal glTF animation clip names exported by Blender into every cat_*.glb.
+enum CatAnimClip {
+  idle('Idle'),
+  walk('Walk'),
+  run('Run'),
+  sit('Sit'),
+  sleep('Sleep'),
+  eat('Eat'),
+  drink('Drink'),
+  play('Play'),
+  scratch('Scratch'),
+  stretch('Stretch'),
+  dig('Dig'),
+  pee('Pee'),
+  poop('Poop'),
+  bury('Bury');
+
+  const CatAnimClip(this.clipName);
+  final String clipName;
 }
 
 enum CatSex {
@@ -81,6 +104,7 @@ class MementoMeta {
     required this.id,
     required this.emoji,
     required this.spriteAsset,
+    required this.modelAsset,
     required this.label,
     required this.xpRequired,
     required this.level,
@@ -90,6 +114,7 @@ class MementoMeta {
   final String id;
   final String emoji;
   final String spriteAsset;
+  final String modelAsset;
   final String label;
   final int xpRequired;
   final int level;
@@ -101,6 +126,7 @@ const List<MementoMeta> kMementos = [
     id: 'bell',
     emoji: '🔔',
     spriteAsset: 'assets/sprites/memento-bell.webp',
+    modelAsset: 'assets/models/items/memento_bell.glb',
     label: 'Warm Collar Bell',
     xpRequired: 25,
     level: 2,
@@ -110,6 +136,7 @@ const List<MementoMeta> kMementos = [
     id: 'origami_fish',
     emoji: '🐟',
     spriteAsset: 'assets/sprites/memento-origami.webp',
+    modelAsset: 'assets/models/items/memento_origami_fish.glb',
     label: 'Origami Taiyaki',
     xpRequired: 70,
     level: 3,
@@ -119,6 +146,7 @@ const List<MementoMeta> kMementos = [
     id: 'sakura_petal',
     emoji: '🌸',
     spriteAsset: 'assets/sprites/memento-sakura.webp',
+    modelAsset: 'assets/models/items/memento_sakura_petal.glb',
     label: 'Pressed Sakura',
     xpRequired: 140,
     level: 4,
@@ -128,6 +156,7 @@ const List<MementoMeta> kMementos = [
     id: 'matcha_whisk',
     emoji: '🍵',
     spriteAsset: 'assets/sprites/memento-matcha.webp',
+    modelAsset: 'assets/models/items/memento_matcha_whisk.glb',
     label: 'Mini Matcha Whisk',
     xpRequired: 230,
     level: 5,
@@ -137,6 +166,7 @@ const List<MementoMeta> kMementos = [
     id: 'golden_maneki',
     emoji: '🏮',
     spriteAsset: 'assets/sprites/memento-maneki.webp',
+    modelAsset: 'assets/models/items/memento_golden_maneki.glb',
     label: 'Golden Lucky Charm',
     xpRequired: 360,
     level: 6,
@@ -168,6 +198,9 @@ class CatEntity {
     required this.hunger,
     required this.hydration,
     required this.joy,
+    required this.stomachFill,
+    required this.bladderFill,
+    required this.poopNeed,
     required this.bondXp,
     required this.mementos,
     required this.lastCareEpochMs,
@@ -192,6 +225,9 @@ class CatEntity {
       hunger: 80,
       hydration: 82,
       joy: 86,
+      stomachFill: 52,
+      bladderFill: 44,
+      poopNeed: 36,
       bondXp: 0,
       mementos: const [],
       lastCareEpochMs: DateTime.now().millisecondsSinceEpoch,
@@ -215,6 +251,9 @@ class CatEntity {
       hunger: ((json['hunger'] as num?)?.toInt() ?? 80).clamp(25, 100),
       hydration: ((json['hydration'] as num?)?.toInt() ?? 82).clamp(25, 100),
       joy: ((json['joy'] as num?)?.toInt() ?? 86).clamp(35, 100),
+      stomachFill: ((json['stomachFill'] as num?)?.toInt() ?? 52).clamp(0, 100),
+      bladderFill: ((json['bladderFill'] as num?)?.toInt() ?? 44).clamp(0, 100),
+      poopNeed: ((json['poopNeed'] as num?)?.toInt() ?? 36).clamp(0, 100),
       bondXp: math.max(0, xp),
       mementos: computeUnlockedMementos(xp, rawMementos),
       lastCareEpochMs: (json['lastCareEpochMs'] as num?)?.toInt() ??
@@ -232,6 +271,13 @@ class CatEntity {
   final int hunger;
   final int hydration;
   final int joy;
+
+  /// Connected internal physiology (0..100), synced with the 3D X-Ray Anatomy Explorer
+  /// and driving natural litter box Pee & Poop cycles.
+  final int stomachFill;
+  final int bladderFill;
+  final int poopNeed;
+
   final int bondXp;
   final List<String> mementos;
   final int lastCareEpochMs;
@@ -265,6 +311,9 @@ class CatEntity {
     int? hunger,
     int? hydration,
     int? joy,
+    int? stomachFill,
+    int? bladderFill,
+    int? poopNeed,
     int? bondXp,
     List<String>? mementos,
     int? lastCareEpochMs,
@@ -281,6 +330,9 @@ class CatEntity {
       hunger: (hunger ?? this.hunger).clamp(25, 100),
       hydration: (hydration ?? this.hydration).clamp(25, 100),
       joy: (joy ?? this.joy).clamp(35, 100),
+      stomachFill: (stomachFill ?? this.stomachFill).clamp(0, 100),
+      bladderFill: (bladderFill ?? this.bladderFill).clamp(0, 100),
+      poopNeed: (poopNeed ?? this.poopNeed).clamp(0, 100),
       bondXp: math.max(0, nextXp),
       mementos: computeUnlockedMementos(nextXp, mementos ?? this.mementos),
       lastCareEpochMs: lastCareEpochMs ?? this.lastCareEpochMs,
@@ -290,10 +342,14 @@ class CatEntity {
   CatEntity withGentleDecay(int nowMs) {
     final hours = (nowMs - lastCareEpochMs) / (1000 * 60 * 60);
     if (hours < 0.25) return this;
+    final digested = (hours * 10.0).round();
     return copyWith(
       hunger: math.max(25, (hunger - hours * 4.2).round()),
       hydration: math.max(25, (hydration - hours * 3.8).round()),
       joy: math.max(35, (joy - hours * 2.8).round()),
+      stomachFill: math.max(15, stomachFill - digested),
+      poopNeed: math.min(92, poopNeed + (digested * 0.7).round()),
+      bladderFill: math.min(92, bladderFill + (hours * 8.0).round()),
       lastCareEpochMs: nowMs,
     );
   }
@@ -309,6 +365,9 @@ class CatEntity {
         'hunger': hunger,
         'hydration': hydration,
         'joy': joy,
+        'stomachFill': stomachFill,
+        'bladderFill': bladderFill,
+        'poopNeed': poopNeed,
         'bondXp': bondXp,
         'mementos': mementos,
         'lastCareEpochMs': lastCareEpochMs,

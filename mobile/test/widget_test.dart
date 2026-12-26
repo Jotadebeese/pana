@@ -11,7 +11,7 @@ void main() {
   });
 
   testWidgets(
-      'PanaApp renders full-bleed multi-room house, 31-item build catalog, Decode, Checkup, Care & Taiyaki Catch cleanly',
+      'PanaApp renders 3D house HUD, Inside X-Ray Anatomy, 31-item Build catalog, Decode, Checkup, Care & Taiyaki Catch cleanly',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
@@ -29,15 +29,16 @@ void main() {
     await tester.pumpWidget(const PanaApp());
     await pumpTransition();
 
-    // 1. Minimal full-bleed floating HUD
+    // 1. Minimal full-bleed floating HUD (5 native bottom tabs)
     expect(find.text('Mochi'), findsWidgets);
     expect(find.text('Kyoto Living'), findsOneWidget);
     expect(find.text('🐟 45'), findsOneWidget);
+    expect(find.text('Inside'), findsOneWidget);
     expect(find.text('Care'), findsWidgets);
     expect(find.text('Play'), findsOneWidget);
     expect(find.text('Build'), findsOneWidget);
 
-    // 2. Open House Blueprint Map & expand house by building Sakura Courtyard (-25 coins: 45 -> 20)
+    // 2. Open House Blueprint Map & expand house by building Sakura Garden (-25 coins: 45 -> 20)
     await tester.tap(find.text('Kyoto Living'));
     await pumpTransition();
     expect(find.text('Mochi’s House'), findsOneWidget);
@@ -47,15 +48,37 @@ void main() {
     expect(find.text('Sakura Garden'), findsOneWidget);
     expect(find.text('🐟 20'), findsOneWidget);
 
-    // 3. Open Care sheet & feed (+5 coins: 20 -> 25)
+    // 3. Open Care sheet, check Pee/Poop Breaks & Feed (+5 coins: 20 -> 25)
     await tester.tap(find.text('Care').first);
     await pumpTransition();
     expect(find.text('Feed Meal'), findsOneWidget);
+    expect(find.text('Pee Break'), findsOneWidget);
+    expect(find.text('Poop Break'), findsOneWidget);
     await tester.tap(find.text('Feed Meal'));
     await pumpTransition();
     expect(find.text('🐟 25'), findsOneWidget);
 
-    // 4. Enter Build mode & verify categorized catalog + buy Box (-10 coins: 25 -> 15)
+    // 4. Switch to Inside tab (Interactive 3D X-Ray Organs Explorer)
+    await tester.tap(find.text('Inside'));
+    await pumpTransition();
+    expect(find.text('Inside Mochi'), findsOneWidget);
+    expect(find.text('Heart & Circulation'), findsOneWidget);
+    await tester.tap(find.text('Stomach'));
+    await pumpTransition();
+    expect(find.text('Stomach'), findsWidgets);
+    await tester.scrollUntilVisible(
+      find.text('Bladder'),
+      140.0,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await pumpTransition();
+    await tester.tap(find.text('Bladder'));
+    await pumpTransition();
+    expect(find.text('Bladder & Urinary Tract'), findsOneWidget);
+
+    // 5. Return to House & enter Build mode to verify categorized catalog + buy Box (-10 coins: 25 -> 15)
+    await tester.tap(find.text('House'));
+    await pumpTransition();
     await tester.tap(find.text('Build'));
     await pumpTransition();
     expect(find.text('✋ Drag pets or items'), findsOneWidget);
@@ -67,19 +90,19 @@ void main() {
     await tester.tap(find.text('Done ✓').first);
     await pumpTransition();
 
-    // 5. Switch to Decode tab (Part 2A)
+    // 6. Switch to Decode tab
     await tester.tap(find.text('Decode'));
     await pumpTransition();
     expect(find.text('Decode Mochi'), findsOneWidget);
     expect(find.text('Question-Mark Tail'), findsOneWidget);
 
-    // 6. Switch to Checkup tab (Part 2B: Feline Grimace Scale + Symptoms)
+    // 7. Switch to Checkup tab (Feline Grimace Scale + Symptoms)
     await tester.tap(find.text('Checkup'));
     await pumpTransition();
     expect(find.text('Is Mochi Okay?'), findsOneWidget);
     expect(find.text('FELINE GRIMACE SCALE'), findsOneWidget);
 
-    // 7. Switch to Care & Safety tab (Part 2C) and search "lily"
+    // 8. Switch to Care & Safety tab and search "lily"
     await tester.tap(find.text('Care').last);
     await pumpTransition();
     expect(find.text('Mochi’s Care & Safety'), findsOneWidget);
@@ -88,7 +111,7 @@ void main() {
     expect(find.textContaining('Lilies'), findsOneWidget);
     expect(find.text('TOXIC'), findsWidgets);
 
-    // 8. Return to House, open Play sheet, and launch Taiyaki Catch Arcade
+    // 9. Return to House, open Play sheet, and launch Taiyaki Catch Arcade
     await tester.tap(find.text('House'));
     await pumpTransition();
     await tester.tap(find.text('Play'));

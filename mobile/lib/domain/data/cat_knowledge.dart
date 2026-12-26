@@ -355,3 +355,168 @@ DailyCatTip dailyTipForDate(String dateKey) {
   final hash = dateKey.codeUnits.fold<int>(0, (acc, c) => acc * 31 + c);
   return kDailyCatTips[hash.abs() % kDailyCatTips.length];
 }
+
+/// Interactive 3D Feline Organ Systems for the X-Ray / Inside-My-Cat Explorer.
+/// Each [nodeName] maps 1-to-1 to a sculpted 3D mesh inside `assets/models/cat_anatomy.glb`.
+enum OrganSystemId {
+  heart,
+  lungs,
+  stomach,
+  intestines,
+  kidneys,
+  bladder,
+  liver,
+  brain,
+  spine,
+}
+
+class OrganSystemInfo {
+  const OrganSystemInfo({
+    required this.id,
+    required this.nodeName,
+    required this.title,
+    required this.shortLabel,
+    required this.emoji,
+    required this.accentHex,
+    required this.howItWorks,
+    required this.watchFor,
+    required this.normalStat,
+  });
+
+  final OrganSystemId id;
+  final String nodeName;
+  final String title;
+  final String shortLabel;
+  final String emoji;
+  final int accentHex;
+  final String howItWorks;
+  final String watchFor;
+  final String normalStat;
+}
+
+const List<OrganSystemInfo> kOrganSystems = [
+  OrganSystemInfo(
+    id: OrganSystemId.heart,
+    nodeName: 'Organ_Heart',
+    title: 'Heart & Circulation',
+    shortLabel: 'Heart',
+    emoji: '❤️',
+    accentHex: 0xFFD92E38,
+    howItWorks:
+        'A compact 4-chamber engine tucked in the lower-left chest, pumping fast enough to power explosive vertical leaps from a dead rest.',
+    watchFor:
+        'Open-mouth panting at rest, sudden rear-leg weakness, or pale gums always warrant urgent vet care.',
+    normalStat: '140–180 BPM calm',
+  ),
+  OrganSystemInfo(
+    id: OrganSystemId.lungs,
+    nodeName: 'Organ_Lungs',
+    title: 'Lungs & Purring Airway',
+    shortLabel: 'Lungs',
+    emoji: '🫁',
+    accentHex: 0xFFE87280,
+    howItWorks:
+        'Quiet nose-breathing lobes paired with vibrating laryngeal muscles that create healing 25–150 Hz purrs on both inhale and exhale.',
+    watchFor:
+        'Count sleeping breaths: over 30 breaths/minute consistently while deeply asleep should be checked by a vet.',
+    normalStat: '20–30 breaths/min asleep',
+  ),
+  OrganSystemInfo(
+    id: OrganSystemId.stomach,
+    nodeName: 'Organ_Stomach',
+    title: 'Stomach',
+    shortLabel: 'Stomach',
+    emoji: '🥣',
+    accentHex: 0xFFE8985E,
+    howItWorks:
+        'Designed for small, protein-rich meals (obligate carnivore!). Strongly acidic stomach fluids break down meat rapidly in 3–5 hours.',
+    watchFor:
+        'Refusing all food for 24+ hours or vomiting repeatedly more than twice in a day needs vet attention.',
+    normalStat: 'Empties in ~4 hours',
+  ),
+  OrganSystemInfo(
+    id: OrganSystemId.intestines,
+    nodeName: 'Organ_Intestines',
+    title: 'Intestines & Digestion',
+    shortLabel: 'Digestion',
+    emoji: '🌀',
+    accentHex: 0xFFD98A7C,
+    howItWorks:
+        'A short, fast carnivore digestive tract absorbs meat nutrients and forms firm, tidy stools in the colon — usually once every 18–24 hours.',
+    watchFor:
+        'Swallowed string/yarn is a major hazard; check litter daily for diarrhea, blood, or 48+ hours without stool.',
+    normalStat: '1–2 firm stools/day',
+  ),
+  OrganSystemInfo(
+    id: OrganSystemId.kidneys,
+    nodeName: 'Organ_Kidneys',
+    title: 'Kidneys (Hydration Hub)',
+    shortLabel: 'Kidneys',
+    emoji: '💧',
+    accentHex: 0xFF9C3242,
+    howItWorks:
+        'Desert-evolved super-concentrating filters! Because cats have a low thirst drive, wet food and flowing water fountains protect their kidneys for life.',
+    watchFor:
+        'Lilies, grapes, and human painkillers cause rapid kidney failure. Sudden excessive drinking is an early checkup sign.',
+    normalStat: '~50 ml water / kg / day',
+  ),
+  OrganSystemInfo(
+    id: OrganSystemId.bladder,
+    nodeName: 'Organ_Bladder',
+    title: 'Bladder & Urinary Tract',
+    shortLabel: 'Bladder',
+    emoji: '✨',
+    accentHex: 0xFFE5A420,
+    howItWorks:
+        'Stores urine filtered by the kidneys until your cat visits the litter box, squats low, pees a healthy clump, and buries it cleanly.',
+    watchFor:
+        'CRITICAL ER SIGN: Frequent trips to the box straining with tiny drops or no pee (especially in male cats) is a 24-hour emergency.',
+    normalStat: '2–4 clumps / day',
+  ),
+  OrganSystemInfo(
+    id: OrganSystemId.liver,
+    nodeName: 'Organ_Liver',
+    title: 'Liver & Detox',
+    shortLabel: 'Liver',
+    emoji: '🍂',
+    accentHex: 0xFF8C3B2B,
+    howItWorks:
+        'Processes fats and nutrients continuously — but unlike humans, feline livers lack key enzymes to clear essential oils, garlic, or painkillers.',
+    watchFor:
+        'Never let a cat fast over 24–48 hours (fat mobilization rapidly stresses the liver into hepatic lipidosis).',
+    normalStat: 'Needs daily protein',
+  ),
+  OrganSystemInfo(
+    id: OrganSystemId.brain,
+    nodeName: 'Organ_Brain',
+    title: 'Brain & Whisker Map',
+    shortLabel: 'Brain',
+    emoji: '🧠',
+    accentHex: 0xFFD07592,
+    howItWorks:
+        'Packed with ~250 million cortical neurons wired for night-vision hunting, ultrasonic hearing (up to 64 kHz!), and ultra-fast spatial balance.',
+    watchFor:
+        'Play 10 minutes before dinner to channel evening hunting instincts and keep 3 AM zoomies calm!',
+    normalStat: '64 kHz hearing range',
+  ),
+  OrganSystemInfo(
+    id: OrganSystemId.spine,
+    nodeName: 'Organ_Spine',
+    title: 'Flexible Spine & Ribs',
+    shortLabel: 'Spine',
+    emoji: '🦴',
+    accentHex: 0xFFB8A68E,
+    howItWorks:
+        '53 loosely cushioned vertebrae plus a free-floating collarbone let cats squeeze through tiny gaps, coil like springs, and right themselves mid-air.',
+    watchFor:
+        'Reluctance to jump onto favorite perches in senior cats is often subtle joint stiffness — talk to a vet about cozy ramps.',
+    normalStat: '53 flexible vertebrae',
+  ),
+];
+
+OrganSystemInfo? organSystemByNodeName(String nodeName) {
+  for (final organ in kOrganSystems) {
+    if (organ.nodeName == nodeName) return organ;
+  }
+  return null;
+}

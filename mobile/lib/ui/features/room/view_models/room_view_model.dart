@@ -184,6 +184,9 @@ class RoomViewModel extends ChangeNotifier {
     int hunger = 0,
     int hydration = 0,
     int joy = 0,
+    int stomach = 0,
+    int bladder = 0,
+    int poop = 0,
     int xp = 0,
   }) {
     final updated = cat.copyWith(
@@ -191,6 +194,9 @@ class RoomViewModel extends ChangeNotifier {
       hunger: cat.hunger + hunger,
       hydration: cat.hydration + hydration,
       joy: cat.joy + joy,
+      stomachFill: cat.stomachFill + stomach,
+      bladderFill: cat.bladderFill + bladder,
+      poopNeed: cat.poopNeed + poop,
       bondXp: cat.bondXp + xp,
       lastCareEpochMs: DateTime.now().millisecondsSinceEpoch,
     );
@@ -238,8 +244,101 @@ class RoomViewModel extends ChangeNotifier {
     final nextCats = <CatEntity>[];
     for (final c in _state.cats) {
       if (c.id == catId) {
-        final (updated, _) = _applyCatDelta(c, hunger: 8, joy: 4, xp: 2);
+        final (updated, _) = _applyCatDelta(
+          c,
+          hunger: 8,
+          joy: 4,
+          stomach: 14,
+          poop: 10,
+          xp: 2,
+        );
         nextCats.add(updated);
+      } else {
+        nextCats.add(c);
+      }
+    }
+    _commit(_state.copyWith(cats: nextCats));
+  }
+
+  /// Records a completed pee or poop visit inside the active room's 3D litter box.
+  void recordLitterWaste({
+    required String catId,
+    required LitterWasteKind kind,
+    required double localX,
+    required double localZ,
+  }) {
+    final waste = LitterWaste(
+      id: 'waste-${DateTime.now().microsecondsSinceEpoch}',
+      roomId: _state.activeRoomId,
+      kind: kind,
+      localX: localX.clamp(-0.22, 0.22),
+      localZ: localZ.clamp(-0.16, 0.16),
+      createdAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+
+    final roomWastes = _state.litterWastesInRoom();
+    final otherWastes = [
+      for (final w in _state.litterWastes)
+        if (w.roomId != _state.activeRoomId) w,
+    ];
+    final keptRoomWastes = [
+      ...roomWastes.length >= kMaxLitterWastesPerRoom
+          ? roomWastes.skip(roomWastes.length - kMaxLitterWastesPerRoom + 1)
+          : roomWastes,
+      waste,
+    ];
+
+    final nextCats = <CatEntity>[];
+    for (final c in _state.cats) {
+      if (c.id == catId) {
+        nextCats.add(c.copyWith(
+          joy: c.joy + 6,
+          bladderFill: kind == LitterWasteKind.pee ? 8 : c.bladderFill,
+          poopNeed: kind == LitterWasteKind.poop ? 6 : c.poopNeed,
+          stomachFill: kind == LitterWasteKind.poop
+              ? (c.stomachFill - 28).clamp(12, 100)
+              : c.stomachFill,
+        ));
+      } else {
+        nextCats.add(c);
+      }
+    }
+
+    _commit(_state.copyWith(
+      cats: nextCats,
+      litterWastes: [...otherWastes, ...keptRoomWastes],
+    ));
+  }
+
+  /// Scoops all visible 3D pee clumps & poop clusters in the active room clean,
+  /// playing satisfying audio and completing the daily Litter care task!
+  CareTaskResult scoopLitterBox() {
+    final hadMess = _state.litterWastesInRoom().isNotEmpty;
+    final remaining = [
+      for (final w in _state.litterWastes)
+        if (w.roomId != _state.activeRoomId) w,
+    ];
+    PanaAudio.instance.play(PanaSfx.scoop);
+    if (hadMess) {
+      _commit(_state.copyWith(
+        litterWastes: remaining,
+        fishCoins: _state.fishCoins + 2,
+      ));
+    }
+    return completeDailyTask(DailyTaskKey.litterOk, allowUncheck: false);
+  }
+
+  /// Adjusts active cat's live physiology (used by interactive X-Ray Physiology Simulator).
+  void simulatePhysiology({int stomachDelta = 0, int bladderDelta = 0, int poopDelta = 0}) {
+    final activeId = _state.activeCat.id;
+    final nextCats = <CatEntity>[];
+    for (final c in _state.cats) {
+      if (c.id == activeId) {
+        nextCats.add(c.copyWith(
+          stomachFill: c.stomachFill + stomachDelta,
+          bladderFill: c.bladderFill + bladderDelta,
+          poopNeed: c.poopNeed + poopDelta,
+        ));
       } else {
         nextCats.add(c);
       }
@@ -342,6 +441,9 @@ class RoomViewModel extends ChangeNotifier {
               c,
               hunger: task == DailyTaskKey.wetMeal ? 18 : 0,
               hydration: task == DailyTaskKey.water ? 18 : 0,
+              stomach: task == DailyTaskKey.wetMeal ? 32 : 0,
+              poop: task == DailyTaskKey.wetMeal ? 26 : 0,
+              bladder: task == DailyTaskKey.water ? 36 : 0,
               joy: 4,
               xp: 2,
             );
@@ -373,6 +475,9 @@ class RoomViewModel extends ChangeNotifier {
           c,
           hunger: task == DailyTaskKey.wetMeal ? 35 : 0,
           hydration: task == DailyTaskKey.water ? 35 : 0,
+          stomach: task == DailyTaskKey.wetMeal ? 38 : 0,
+          poop: task == DailyTaskKey.wetMeal ? 30 : 0,
+          bladder: task == DailyTaskKey.water ? 40 : 0,
           joy: task == DailyTaskKey.play ? 25 : 8,
           xp: 10 + (bonusAwarded ? 12 : 0),
         );

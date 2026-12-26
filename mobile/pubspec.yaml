@@ -38,6 +38,9 @@ dependencies:
   shared_preferences: ^2.5.6
   google_fonts: ^9.0.0
   audioplayers: ^6.8.1
+  flutter_scene: ^0.25.1
+  vector_math: ^2.4.4
+  hooks: ^2.2.0
 
 dev_dependencies:
   flutter_test:
@@ -59,6 +62,24 @@ flutter:
   assets:
     - assets/sprites/
     - assets/audio/
+    - assets/models/
+    - assets/models/items/
+    - assets/anatomy/
+    - flutter_scene_generated/
+    - path: flutter_scene_generated/metal_ios/
+      platforms:
+        - ios
+    - path: flutter_scene_generated/metal_desktop/
+      platforms:
+        - macos
+    - path: flutter_scene_generated/opengl_es_vulkan/
+      platforms:
+        - android
+        - linux
+        - windows
+    - path: flutter_scene_generated/opengl_es/
+      platforms:
+        - web
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

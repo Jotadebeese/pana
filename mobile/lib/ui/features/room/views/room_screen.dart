@@ -6,6 +6,7 @@ import '../../../../domain/models/cat_entity.dart';
 import '../../../../domain/models/household_state.dart';
 import '../../../../domain/models/room_item.dart';
 import '../../../core/theme/atlas_theme.dart';
+import '../../anatomy/views/cat_anatomy_3d_screen.dart';
 import '../../guide/views/care_tab.dart';
 import '../../guide/views/checkup_tab.dart';
 import '../../guide/views/decode_tab.dart';
@@ -13,7 +14,7 @@ import '../../play/views/taiyaki_catch_game.dart';
 import '../view_models/room_view_model.dart';
 import 'build_catalog_drawer.dart';
 import 'house_blueprint_sheet.dart';
-import 'living_room_stage.dart';
+import 'living_room_3d_stage.dart';
 
 class PanaHomeScreen extends StatefulWidget {
   const PanaHomeScreen({super.key, required this.viewModel});
@@ -30,6 +31,8 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
   bool _decorateMode = false;
   RoomItemId? _lastPlacedInSession;
   String _liveStatus = 'Relaxing';
+  int _liveHeartRateBpm = 154;
+  int _liveBreathRateRpm = 26;
 
   HouseholdState get _state => widget.viewModel.state;
 
@@ -72,6 +75,19 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
   }
 
   void _handleLitter({bool allowUncheck = true}) {
+    final messes = _state.litterWastesInRoom();
+    if (messes.isNotEmpty) {
+      final res = widget.viewModel.scoopLitterBox();
+      _roomController.celebrateLitterScoop();
+      _roomController.showBanner(
+        res.bonusAwarded
+            ? 'Scooped clean! All 4 care done! +${res.earnedCoins + 2} 🐟'
+            : 'Scooped ${messes.length} clean! +${res.earnedCoins + 2} 🐟',
+      );
+      _checkMementoBanner();
+      return;
+    }
+
     final res = widget.viewModel.completeDailyTask(
       DailyTaskKey.litterOk,
       allowUncheck: allowUncheck,
@@ -87,8 +103,24 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
             ? 'All 4 care done! +${res.earnedCoins} 🐟'
             : 'Litter OK! +${res.earnedCoins} 🐟',
       );
+    } else {
+      _roomController.sendActiveCatToLitter(
+        kind: _state.activeCat.poopNeed >= _state.activeCat.bladderFill
+            ? LitterWasteKind.poop
+            : LitterWasteKind.pee,
+      );
     }
     _checkMementoBanner();
+  }
+
+  void _triggerLitterVisit(LitterWasteKind kind) {
+    if (_navIndex != 0) {
+      setState(() => _navIndex = 0);
+    }
+    Future<void>.delayed(const Duration(milliseconds: 120), () {
+      if (!mounted) return;
+      _roomController.sendActiveCatToLitter(kind: kind);
+    });
   }
 
   void _handleTossToy() {
@@ -222,13 +254,48 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                       const SizedBox(width: 8),
                       _CareActionTile(
                         icon: Icons.auto_awesome_rounded,
-                        label: 'Litter Check',
-                        sub: log.completed[DailyTaskKey.litterOk] == true ? 'Done ✓' : '+5 🐟',
-                        done: log.completed[DailyTaskKey.litterOk] == true,
+                        label: state.litterWastesInRoom().isNotEmpty
+                            ? 'Scoop Box (${state.litterWastesInRoom().length})'
+                            : 'Litter Check',
+                        sub: state.litterWastesInRoom().isNotEmpty
+                            ? 'Clear messes +2 🐟'
+                            : (log.completed[DailyTaskKey.litterOk] == true
+                                ? 'Done ✓'
+                                : '+5 🐟'),
+                        done: state.litterWastesInRoom().isEmpty &&
+                            log.completed[DailyTaskKey.litterOk] == true,
                         accent: AtlasColors.matcha,
                         onTap: () {
                           Navigator.of(ctx).pop();
-                          _handleLitter(allowUncheck: true);
+                          _handleLitter(allowUncheck: false);
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      _CareActionTile(
+                        icon: Icons.water_outlined,
+                        label: 'Pee Break',
+                        sub: 'Bladder ${cat.bladderFill}%',
+                        done: false,
+                        accent: AtlasColors.sky,
+                        onTap: () {
+                          Navigator.of(ctx).pop();
+                          _triggerLitterVisit(LitterWasteKind.pee);
+                        },
+                      ),
+                      const SizedBox(width: 8),
+                      _CareActionTile(
+                        icon: Icons.spa_outlined,
+                        label: 'Poop Break',
+                        sub: 'Digestion ${cat.poopNeed}%',
+                        done: false,
+                        accent: AtlasColors.cocoa,
+                        onTap: () {
+                          Navigator.of(ctx).pop();
+                          _triggerLitterVisit(LitterWasteKind.poop);
                         },
                       ),
                     ],
@@ -236,7 +303,7 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                   const SizedBox(height: 10),
                   Center(
                     child: Text(
-                      'Tip: Rub your finger gently over ${cat.name} in the room for purrs!',
+                      'Tip: Rub ${cat.name} in 3D for purrs, or open Inside tab for live X-Ray!',
                       style: AtlasText.body(size: 12, color: AtlasColors.inkMuted),
                     ),
                   ),
@@ -871,8 +938,8 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
-                              // 1. FULL-BLEED 9:16 LIVING CAT HOUSE STAGE
-                              LivingRoomStage(
+                              // 1. REAL-TIME 3D JAPANESE MINIATURE HOUSE STAGE
+                              LivingRoom3DStage(
                           controller: _roomController,
                           household: state,
                           decorateMode: _decorateMode,
@@ -901,56 +968,75 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                           onTapFood: _handleFeed,
                           onTapWater: _handleWater,
                           onTapLitter: () => _handleLitter(allowUncheck: false),
+                          onLitterWasteCreated: ({
+                            required String catId,
+                            required LitterWasteKind kind,
+                            required double localX,
+                            required double localZ,
+                          }) {
+                            widget.viewModel.recordLitterWaste(
+                              catId: catId,
+                              kind: kind,
+                              localX: localX,
+                              localZ: localZ,
+                            );
+                          },
                           onPlayPounce: widget.viewModel.recordPlayPounce,
                           onMoveCat: widget.viewModel.moveCat,
                           onMoveItem: widget.viewModel.moveItem,
                           onRemoveItem: widget.viewModel.toggleItemPlaced,
-                          onStatusChanged: (label) {
-                            if (mounted) setState(() => _liveStatus = label);
+                          onVitalsChanged: (label, bpm, rpm) {
+                            if (mounted) {
+                              setState(() {
+                                _liveStatus = label;
+                                _liveHeartRateBpm = bpm;
+                                _liveBreathRateRpm = rpm;
+                              });
+                            }
                           },
                         ),
 
-                        // 2. MINIMAL FLOATING TOP HUD (ZERO CLUTTER!)
+                        // 2. MINIMAL FLOATING TOP HUD (ZERO TRUNCATION AT 390px!)
                         if (!_decorateMode)
                           Positioned(
                             top: topPad + 8,
-                            left: 12,
-                            right: 12,
+                            left: 10,
+                            right: 10,
                             child: Row(
                               children: [
-                                // Pet pill (tap to switch pets or view Bond & Mementos)
+                                // Pet pill (compact so room pill never truncates!)
                                 PixelButton(
                                   backgroundColor: AtlasColors.paper.withValues(alpha: 0.94),
-                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
                                   onTap: _openCatStudioSheet,
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       Image.asset(
                                         activeCat.coat.spriteAsset(CatPose.sit),
-                                        width: 22,
-                                        height: 22,
+                                        width: 20,
+                                        height: 20,
                                         filterQuality: FilterQuality.none,
                                       ),
-                                      const SizedBox(width: 6),
+                                      const SizedBox(width: 5),
                                       Text(
                                         activeCat.name,
-                                        style: AtlasText.body(size: 13, weight: FontWeight.w900),
+                                        style: AtlasText.body(size: 12.5, weight: FontWeight.w900),
                                       ),
-                                      const SizedBox(width: 5),
+                                      const SizedBox(width: 4),
                                       Container(
                                         padding: const EdgeInsets.symmetric(
-                                          horizontal: 5,
+                                          horizontal: 4,
                                           vertical: 1,
                                         ),
                                         decoration: BoxDecoration(
                                           color: AtlasColors.yuzuSoft,
-                                          borderRadius: BorderRadius.circular(6),
+                                          borderRadius: BorderRadius.circular(5),
                                         ),
                                         child: Text(
                                           'Lv.${bond.level}',
                                           style: AtlasText.pixel(
-                                            size: 8.5,
+                                            size: 7.5,
                                             color: AtlasColors.persimmon,
                                           ),
                                         ),
@@ -958,85 +1044,88 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                                     ],
                                   ),
                                 ),
-                                const SizedBox(width: 6),
+                                const SizedBox(width: 5),
 
-                                // Multi-Room House Map Pill
+                                // Multi-Room House Map Pill (full room name fits cleanly, badge attached to pill!)
                                 Expanded(
-                                  child: Stack(
-                                    clipBehavior: Clip.none,
-                                    children: [
-                                      PixelButton(
-                                        backgroundColor: AtlasColors.paper.withValues(alpha: 0.94),
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 9,
-                                          vertical: 7,
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: Stack(
+                                      clipBehavior: Clip.none,
+                                      children: [
+                                        PixelButton(
+                                          backgroundColor: AtlasColors.paper.withValues(alpha: 0.94),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 7,
+                                          ),
+                                          onTap: _openHouseBlueprint,
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              const Icon(
+                                                Icons.cottage_outlined,
+                                                size: 14,
+                                                color: AtlasColors.persimmon,
+                                              ),
+                                              const SizedBox(width: 4),
+                                              Flexible(
+                                                child: Text(
+                                                  state.activeRoomSpec.label,
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: AtlasText.body(
+                                                    size: 12,
+                                                    weight: FontWeight.w800,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
                                         ),
-                                        onTap: _openHouseBlueprint,
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            const Icon(
-                                              Icons.cottage_outlined,
-                                              size: 16,
-                                              color: AtlasColors.persimmon,
-                                            ),
-                                            const SizedBox(width: 5),
-                                            Flexible(
-                                              child: Text(
-                                                state.activeRoomSpec.label,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: AtlasText.body(
-                                                  size: 12.5,
-                                                  weight: FontWeight.w800,
+                                        if (state.hasAffordableNewRoom)
+                                          Positioned(
+                                            top: -3,
+                                            right: -3,
+                                            child: Container(
+                                              width: 9,
+                                              height: 9,
+                                              decoration: BoxDecoration(
+                                                color: AtlasColors.matcha,
+                                                shape: BoxShape.circle,
+                                                border: Border.all(
+                                                  color: AtlasColors.cocoa,
+                                                  width: 1.5,
                                                 ),
                                               ),
                                             ),
-                                          ],
-                                        ),
-                                      ),
-                                      if (state.hasAffordableNewRoom)
-                                        Positioned(
-                                          top: -3,
-                                          right: -3,
-                                          child: Container(
-                                            width: 10,
-                                            height: 10,
-                                            decoration: BoxDecoration(
-                                              color: AtlasColors.matcha,
-                                              shape: BoxShape.circle,
-                                              border: Border.all(
-                                                color: AtlasColors.cocoa,
-                                                width: 1.5,
-                                              ),
-                                            ),
                                           ),
-                                        ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
                                 ),
-                                const SizedBox(width: 6),
+                                const SizedBox(width: 5),
 
                                 // Fish Coins Pill
                                 PixelButton(
                                   backgroundColor: AtlasColors.yuzuSoft.withValues(alpha: 0.96),
-                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 7),
                                   onTap: _roomController.enterDecorate,
                                   child: Text(
                                     '🐟 ${state.fishCoins}',
-                                    style: AtlasText.pixel(size: 10.5),
+                                    style: AtlasText.pixel(size: 9.5),
                                   ),
                                 ),
-                                const SizedBox(width: 6),
+                                const SizedBox(width: 5),
 
                                 // Compact ER icon button
                                 PixelButton(
                                   backgroundColor: AtlasColors.vermilion,
-                                  padding: const EdgeInsets.all(7),
+                                  padding: const EdgeInsets.all(6.5),
                                   onTap: _openEmergencySheet,
                                   child: const Icon(
                                     Icons.warning_amber_rounded,
-                                    size: 17,
+                                    size: 16,
                                     color: Colors.white,
                                   ),
                                 ),
@@ -1234,8 +1323,24 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                           ),
                       ],
                     ),
-                  1 => DecodeTab(catName: activeCat.name),
-                  2 => CheckupTab(
+                  1 => CatAnatomy3DScreen(
+                      cat: activeCat,
+                      liveHeartRateBpm: _liveHeartRateBpm,
+                      liveBreathRateRpm: _liveBreathRateRpm,
+                      liveStatus: _liveStatus,
+                      onSimulateMeal: () => widget.viewModel.simulatePhysiology(
+                        stomachDelta: 28,
+                        poopDelta: 24,
+                      ),
+                      onSimulateWater: () => widget.viewModel.simulatePhysiology(
+                        bladderDelta: 30,
+                      ),
+                      onSendToLitter: (isPoop) => _triggerLitterVisit(
+                        isPoop ? LitterWasteKind.poop : LitterWasteKind.pee,
+                      ),
+                    ),
+                  2 => DecodeTab(catName: activeCat.name),
+                  3 => CheckupTab(
                       catName: activeCat.name,
                       onOpenEmergency: _openEmergencySheet,
                     ),
@@ -1247,7 +1352,7 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                 },
               ),
 
-              // AIRY NATIVE 4-TAB BOTTOM DOCK (with proper iPhone Home Indicator SafeArea)
+              // AIRY NATIVE 5-TAB BOTTOM DOCK (with proper iPhone Home Indicator SafeArea)
               Container(
                 decoration: const BoxDecoration(
                   color: AtlasColors.paper,
@@ -1266,22 +1371,28 @@ class _PanaHomeScreenState extends State<PanaHomeScreen> {
                         onTap: () => setState(() => _navIndex = 0),
                       ),
                       _BottomDockTab(
-                        icon: Icons.auto_awesome_outlined,
-                        label: 'Decode',
+                        icon: Icons.biotech_outlined,
+                        label: 'Inside',
                         selected: _navIndex == 1,
                         onTap: () => setState(() => _navIndex = 1),
                       ),
                       _BottomDockTab(
-                        icon: Icons.medical_services_outlined,
-                        label: 'Checkup',
+                        icon: Icons.auto_awesome_outlined,
+                        label: 'Decode',
                         selected: _navIndex == 2,
                         onTap: () => setState(() => _navIndex = 2),
                       ),
                       _BottomDockTab(
-                        icon: Icons.shield_outlined,
-                        label: 'Care',
+                        icon: Icons.medical_services_outlined,
+                        label: 'Checkup',
                         selected: _navIndex == 3,
                         onTap: () => setState(() => _navIndex = 3),
+                      ),
+                      _BottomDockTab(
+                        icon: Icons.shield_outlined,
+                        label: 'Care',
+                        selected: _navIndex == 4,
+                        onTap: () => setState(() => _navIndex = 4),
                       ),
                     ],
                   ),
