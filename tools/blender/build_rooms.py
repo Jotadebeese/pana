@@ -1,4 +1,9 @@
-"""Build and export all 5 photorealistic, moody, lived-in Stray-inspired Japanese rooms.
+"""Build and export all 5 Square Enix HD-2D (Octopath Traveler x Studio Ghibli Kyoto) 3D rooms.
+
+Crisp 128x128 native 16-bit pixel-art textures (with 4x4 Bayer ordered dithering, hue-shifted
+cozy Kyoto palettes, and matching pixel-stepped tangent-space normal maps) integer-upscaled
+nearest-neighbor 4x4 to 512x512 PNG with Blender 'Closest' (glTF magFilter=9728 NEAREST)
+samplers on real 3D architectural geometry.
 
 Usage:
     C:\\tools\\blender\\blender.exe --background --python-exit-code 1 --python C:\\Users\\juanb\\Desktop\\feline-atlas\\tools\\blender\\build_rooms.py
@@ -45,14 +50,36 @@ WALL_HEIGHT = 3.50
 CEILING_Z = 3.35
 CEILING_FRONT_Y = -4.65  # Extends cleanly behind Play Camera Y=-4.45 so ZERO corner sky leaks!
 
-# Intimate low-angle Stray Play Camera (portrait 720x1280)
+# Intimate low-angle HD-2D Play Camera (portrait 720x1280)
 CAM_LOCATION = (0.35, -4.45, 2.05)
 CAM_TARGET = (0.0, 0.35, 0.72)
 CAM_LENS = 30.0
 PREVIEW_W = 720
 PREVIEW_H = 1280
 
-TEX_SIZE = 512
+# HD-2D Pixel-Art Grid Contract: 128x128 native art pixels -> 4x4 nearest upscale -> 512x512 PNG
+PIXEL_GRID = 128
+PIXEL_SCALE = 4
+TEX_SIZE = PIXEL_GRID * PIXEL_SCALE  # 512
+
+# Classic 4x4 Bayer ordered dithering threshold matrix in (0, 1)
+BAYER_4X4 = (
+    np.array(
+        [
+            [0, 8, 2, 10],
+            [12, 4, 14, 6],
+            [3, 11, 1, 9],
+            [15, 7, 13, 5],
+        ],
+        dtype=np.float32,
+    )
+    + 0.5
+) / 16.0
+
+
+def _hex_rgb(code: str) -> tuple[float, float, float]:
+    h = code.lstrip("#")
+    return (int(h[0:2], 16) / 255.0, int(h[2:4], 16) / 255.0, int(h[4:6], 16) / 255.0)
 
 
 def srgb_to_linear(rgb: tuple[float, float, float]) -> tuple[float, float, float]:
@@ -67,8 +94,37 @@ def srgb_to_linear(rgb: tuple[float, float, float]) -> tuple[float, float, float
     return (out[0], out[1], out[2])
 
 
+def _bayer_tile(h: int, w: int) -> np.ndarray:
+    return np.tile(BAYER_4X4, ((h + 3) // 4, (w + 3) // 4))[:h, :w]
+
+
+def _bayer_quantize(
+    field: np.ndarray,
+    palette_hex_or_rgb: list[str | tuple[float, float, float]],
+    dither: float = 0.42,
+) -> np.ndarray:
+    """Map scalar [0..1] field onto a curated 16-bit palette using structured 4x4 Bayer dithering."""
+    pal = np.array(
+        [_hex_rgb(c) if isinstance(c, str) else c for c in palette_hex_or_rgb],
+        dtype=np.float32,
+    )
+    k = len(pal)
+    h, w = field.shape
+    bayer = _bayer_tile(h, w)
+    scaled = np.clip(field, 0.0, 1.0) * (k - 1) + (bayer - 0.5) * dither
+    idx = np.clip(np.floor(scaled + 0.5).astype(np.int32), 0, k - 1)
+    return pal[idx]
+
+
+def _upscale_nearest(arr: np.ndarray, scale: int = PIXEL_SCALE) -> np.ndarray:
+    """Exact integer nearest-neighbor upscale so every art pixel is a razor-sharp 4x4 texel block."""
+    if scale <= 1:
+        return arr
+    return np.repeat(np.repeat(arr, scale, axis=0), scale, axis=1)
+
+
 # ---------------------------------------------------------------------------
-# Fast Compact PNG Writer (Pure NumPy + zlib, Optimal Sub/Up Filter, 512x512)
+# Fast Compact PNG Writer (Pure NumPy + zlib, Adaptive Up/Sub Filter for 4x4 Pixel Blocks!)
 # ---------------------------------------------------------------------------
 def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
     crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
@@ -80,30 +136,37 @@ def _save_compact_png(
     rgb_or_rgba: np.ndarray,
     quant_step: int = 1,
 ) -> None:
-    """Write a crisp, high-compression 8-bit PNG directly from float32 [0..1] array.
+    """Write a crisp, ultra-compact 8-bit PNG directly from float32 [0..1] array.
 
+    Uses PNG Up filter (2) whenever a row repeats the row above (75% of rows in 4x4 upscaled
+    pixel art -> all-zero payload!) and Sub filter (1) on block-change rows (75% zero horizontally!).
     Note: NumPy array row 0 is UV v=0 (bottom), while PNG row 0 is top -> flipud.
     """
     arr_f = np.clip(rgb_or_rgba * 255.0, 0.0, 255.0)
     if quant_step > 1:
-        # Round cleanly in float before casting to uint8 so 0 stays 0 and 255 stays 255 (ZERO uint8 wrap!)
         arr_f = np.clip(np.round(arr_f / quant_step) * quant_step, 0.0, 255.0)
     arr = np.round(arr_f).astype(np.uint8)
-    arr = np.flipud(arr)  # PNG top-to-bottom -> Blender loads back as bottom-to-top!
+    arr = np.flipud(arr)
     h, w, ch = arr.shape
     color_type = 6 if ch == 4 else 2
 
-    # PNG Sub filter (filter byte = 1) excels on structured wood/plaster/stone/normal maps
     bpp = ch
     raw_rows = bytearray()
+    prev_row = None
+    zero_row = bytes(w * bpp)
     for r in range(h):
         row = arr[r].reshape(-1)
-        # Try Sub filter vs Up filter quickly? Sub is fast & great for horizontal grain/normals
-        diff = np.empty_like(row)
-        diff[:bpp] = row[:bpp]
-        diff[bpp:] = (row[bpp:].astype(np.int16) - row[:-bpp].astype(np.int16)) & 0xFF
-        raw_rows.append(1)
-        raw_rows.extend(diff.tobytes())
+        if prev_row is not None and np.array_equal(row, prev_row):
+            # Up filter against identical previous row = all zeros!
+            raw_rows.append(2)
+            raw_rows.extend(zero_row)
+        else:
+            diff = np.empty_like(row)
+            diff[:bpp] = row[:bpp]
+            diff[bpp:] = (row[bpp:].astype(np.int16) - row[:-bpp].astype(np.int16)) & 0xFF
+            raw_rows.append(1)
+            raw_rows.extend(diff.tobytes())
+        prev_row = row
 
     compressed = zlib.compress(bytes(raw_rows), level=9)
     ihdr = struct.pack(">IIBBBBB", w, h, 8, color_type, 0, 0, 0)
@@ -118,7 +181,6 @@ def _save_compact_png(
 
 def _height_to_normal(height: np.ndarray, strength: float = 3.0) -> np.ndarray:
     """Convert seamless [0..1] heightfield (row 0 = bottom v=0) to OpenGL tangent-space normal RGB."""
-    # Sobel-like periodic gradient for crisp, low-aliasing normal maps
     h_l = np.roll(height, 1, axis=1)
     h_r = np.roll(height, -1, axis=1)
     h_d = np.roll(height, 1, axis=0)   # v - 1
@@ -137,16 +199,31 @@ def _height_to_normal(height: np.ndarray, strength: float = 3.0) -> np.ndarray:
     return np.clip(np.stack([nx * 0.5 + 0.5, ny * 0.5 + 0.5, nz * 0.5 + 0.5], axis=-1), 0.0, 1.0)
 
 
-def _pack_orm(roughness: np.ndarray, metallic: float = 0.0, ao: np.ndarray | None = None) -> np.ndarray:
-    """Pack R=AO, G=Roughness, B=Metallic into glTF-native ORM RGB array."""
-    g = np.clip(roughness, 0.04, 1.0).astype(np.float32)
-    r = np.ones_like(g, dtype=np.float32) if ao is None else np.broadcast_to(np.clip(ao, 0.0, 1.0), g.shape).astype(np.float32)
+def _pixel_height_to_normal(
+    height_grid: np.ndarray,
+    strength: float = 2.8,
+    scale: int = PIXEL_SCALE,
+) -> np.ndarray:
+    """Compute pixel-stepped normal map natively on the 128x128 pixel grid, then nearest-upscale 4x4!"""
+    nrm_grid = _height_to_normal(height_grid, strength=strength)
+    return _upscale_nearest(nrm_grid, scale=scale)
+
+
+def _pack_orm_pixel(
+    rough_grid: np.ndarray,
+    metallic: float = 0.0,
+    ao_grid: np.ndarray | None = None,
+    scale: int = PIXEL_SCALE,
+) -> np.ndarray:
+    """Pack R=AO, G=Roughness, B=Metallic on 128x128 pixel grid, then nearest-upscale 4x4."""
+    g = np.clip(rough_grid, 0.04, 1.0).astype(np.float32)
+    r = np.ones_like(g, dtype=np.float32) if ao_grid is None else np.broadcast_to(np.clip(ao_grid, 0.0, 1.0), g.shape).astype(np.float32)
     b = np.full_like(g, metallic, dtype=np.float32)
-    return np.stack([r, g, b], axis=-1)
+    return _upscale_nearest(np.stack([r, g, b], axis=-1), scale=scale)
 
 
 # ---------------------------------------------------------------------------
-# Procedural Seamless 512x512 True-PBR Texture Generators (Color + Normal + ORM)
+# Handcrafted 16-Bit HD-2D Pixel-Art PBR Texture Generators (128x128 -> 512x512!)
 # ---------------------------------------------------------------------------
 def _tileable_noise_rect(size: int, gx: int, gy: int, seed: int) -> np.ndarray:
     rng = np.random.default_rng(seed)
@@ -184,509 +261,885 @@ def _fbm(size: int, octaves: list[tuple[int, float]], seed: int) -> np.ndarray:
 
 
 def _gen_wood_planks_pbr(
-    size: int = TEX_SIZE,
+    grid: int = PIXEL_GRID,
     seed: int = 201,
     planks: int = 4,
-    rough_min: float = 0.36,
-    rough_max: float = 0.58,
+    rough_min: float = 0.44,
+    rough_max: float = 0.64,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Aged Japanese cedar/walnut planks with beveled seams, anisotropic fibers, satin wear sheen.
-
-    Neutral warm weathered tone so tinted materials share ONE packed texture set!
+    """Crisp 16-bit HD-2D warm golden honey-cedar floorboards with 1-px dark-cocoa seams,
+    handcrafted longitudinal pixel grain strokes, subtle wood knots & staggered end-joints!
     """
-    y = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[:, None]
-    x = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[None, :]
-
-    # Grain stretched along X (horizontal plank length)
-    broad = _tileable_noise_rect(size, 3, 18, seed)
-    mid = _tileable_noise_rect(size, 6, 44, seed + 17)
-    fine = _tileable_noise_rect(size, 14, 96, seed + 37)
-    wear = _fbm(size, [(4, 0.6), (10, 0.4)], seed + 71)
-
-    # Gentle organic growth-ring cathedral undulation (non-repetitive!)
-    warp = (broad - 0.5) * 0.14
-    ring_field = np.sin((y * 16.0 + warp * 8.0 + mid * 1.4) * 2.0 * math.pi) * 0.5 + 0.5
-    grain = 0.36 * broad + 0.28 * mid + 0.20 * fine + 0.16 * ring_field
-
-    # Per-plank tone & staggered butt joints
-    p_idx = np.floor(y[:, 0] * planks).astype(np.int32) % planks
+    pal = [
+        _hex_rgb("#4A2916"),  # 0: crisp 1-px dark cocoa plank outline / peg
+        _hex_rgb("#6D4024"),  # 1: deep cedar grain / lower bevel / subtle knot
+        _hex_rgb("#885430"),  # 2: warm rich cedar mid-dark
+        _hex_rgb("#A3693D"),  # 3: classic warm honey-cedar
+        _hex_rgb("#BC804E"),  # 4: sunlit golden honey-cedar
+        _hex_rgb("#D09762"),  # 5: crisp 1-px sunlit bevel highlight
+    ]
+    plank_h = grid // planks  # 32 art-pixels per plank
     rng = np.random.default_rng(seed + 109)
-    p_tone = rng.uniform(-0.11, 0.11, size=planks).astype(np.float32)[p_idx][:, None]
-    p_joint_x = rng.uniform(0.18, 0.82, size=planks).astype(np.float32)[p_idx][:, None]
 
-    # Tight, authentic Japanese joinery beveled plank V-grooves (both longitudinal & butt joints)
-    fy = (y * planks) % 1.0
-    dist_y = np.minimum(fy, 1.0 - fy)
-    seam_y = np.clip(dist_y / 0.024, 0.0, 1.0)
-    seam_y = seam_y * seam_y * (3.0 - 2.0 * seam_y)
+    broad = _tileable_noise_rect(grid, 2, 20, seed)
+    mid = _tileable_noise_rect(grid, 5, 48, seed + 17)
+    fine = _tileable_noise_rect(grid, 10, 80, seed + 37)
+    grain_field = 0.48 * broad + 0.34 * mid + 0.18 * fine
 
-    dx_j = np.abs(x - p_joint_x)
-    dx_j = np.minimum(dx_j, 1.0 - dx_j)
-    seam_x = np.clip(dx_j / 0.007, 0.0, 1.0)
-    seam_x = seam_x * seam_x * (3.0 - 2.0 * seam_x)
-    seam_mask = np.minimum(seam_y, seam_x)
+    yy, xx = np.mgrid[0:grid, 0:grid]
+    p_idx = (yy // plank_h) % planks
+    p_local_y = yy % plank_h
 
-    # Neutral weathered cedar/walnut base (ideal for multiply tinting!)
-    val = np.clip(0.58 + (grain - 0.5) * 0.30 + p_tone + (wear - 0.5) * 0.11, 0.18, 0.92)
-    ao = 0.36 + 0.64 * seam_mask
-    r = np.clip(val * 1.05 * ao, 0.0, 1.0)
-    g = np.clip(val * 0.85 * ao, 0.0, 1.0)
-    b = np.clip(val * 0.65 * ao, 0.0, 1.0)
-    col = np.stack([r, g, b], axis=-1)
+    p_shift = np.array([-0.07, 0.06, -0.03, 0.08], dtype=np.float32)[:planks]
+    if len(p_shift) < planks:
+        p_shift = rng.uniform(-0.07, 0.07, size=planks).astype(np.float32)
+    joint_xs = [28, 86, 52, 108]
+    while len(joint_xs) < planks:
+        joint_xs.append(int(rng.integers(16, grid - 16)))
 
-    # Heightfield: crisp plank bevel + fine wood grain pores
-    height = np.clip(seam_mask * 0.68 + grain * 0.32, 0.0, 1.0)
-    nrm = _height_to_normal(height, strength=3.4)
+    tone = np.clip(0.58 + (grain_field - 0.5) * 0.38 + p_shift[p_idx], 0.18, 0.92)
 
-    # Satin foot-worn sheen on faces (0.36-0.58), matte dust in plank bevel grooves (0.88)
-    face_rough = rough_min + (rough_max - rough_min) * np.clip(0.55 * (1.0 - grain) + 0.45 * wear, 0.0, 1.0)
-    rough = face_rough * seam_mask + 0.88 * (1.0 - seam_mask)
-    orm = _pack_orm(rough, metallic=0.0, ao=ao)
+    # Rich handcrafted longitudinal 1-px pixel wood grain fibers running along each plank!
+    for p in range(planks):
+        y0 = p * plank_h
+        for _ in range(18):
+            sy = y0 + int(rng.integers(2, plank_h - 2))
+            sx = int(rng.integers(0, grid))
+            slen = int(rng.integers(16, 54))
+            delta = -0.22 if rng.random() < 0.60 else 0.16
+            for dx in range(slen):
+                tone[sy, (sx + dx) % grid] = np.clip(tone[sy, (sx + dx) % grid] + delta, 0.10, 0.95)
+
+    # Quantize main plank interiors with subtle 4x4 Bayer ordered dithering onto palette 1..5
+    col_grid = _bayer_quantize(tone, pal[1:], dither=0.32)
+    height_grid = np.clip(0.56 + (grain_field - 0.5) * 0.24, 0.35, 0.85)
+    ao_grid = np.ones((grid, grid), dtype=np.float32)
+    rough_grid = rough_min + (rough_max - rough_min) * np.clip(0.65 - (grain_field - 0.5) * 0.45, 0.0, 1.0)
+
+    # Tasteful, subtle pixel wood grain knots (only on planks 0 & 2, soft warm brown—never harsh black dots!)
+    for p in (0, 2):
+        if p >= planks:
+            continue
+        ky = p * plank_h + int(rng.integers(9, plank_h - 9))
+        kx = (joint_xs[p] + int(rng.integers(30, 66))) % grid
+        for dy in range(-1, 2):
+            for dx in range(-4, 5):
+                d2 = (dx / 4.2) ** 2 + (dy / 1.6) ** 2
+                py, px = (ky + dy) % grid, (kx + dx) % grid
+                if d2 <= 0.42:
+                    col_grid[py, px] = pal[1]
+                    height_grid[py, px] = 0.36
+                elif d2 <= 1.05:
+                    col_grid[py, px] = pal[2]
+                    height_grid[py, px] = 0.46
+
+    # Crisp 1-pixel horizontal plank bevels & dark-cocoa seam outlines!
+    col_grid[p_local_y == 0] = pal[0]                # 1-px crisp dark cocoa groove
+    col_grid[p_local_y == 1] = pal[5]                # 1-px warm sunlit upper bevel highlight
+    col_grid[p_local_y == plank_h - 1] = pal[1]      # 1-px shaded lower lip
+    height_grid[p_local_y == 0] = 0.05
+    height_grid[p_local_y == 1] = 0.92
+    height_grid[p_local_y == plank_h - 1] = 0.40
+    ao_grid[p_local_y == 0] = 0.46
+    rough_grid[p_local_y == 0] = 0.88
+
+    # Staggered 1-pixel vertical butt joints + subtle joinery peg dots!
+    for p in range(planks):
+        y0, y1 = p * plank_h, (p + 1) * plank_h
+        jx = joint_xs[p] % grid
+        jx_r = (jx + 1) % grid
+        jx_l = (jx - 1) % grid
+        col_grid[y0:y1, jx] = pal[0]
+        col_grid[y0 + 1 : y1 - 1, jx_r] = pal[4]     # Warm honey bevel (subtle, not harsh white stripe!)
+        col_grid[y0 + 1 : y1 - 1, jx_l] = pal[1]
+        height_grid[y0:y1, jx] = 0.08
+        height_grid[y0 + 1 : y1 - 1, jx_r] = 0.84
+        ao_grid[y0:y1, jx] = 0.50
+        rough_grid[y0:y1, jx] = 0.88
+        for py_off in (7, plank_h - 8):
+            for px_peg in ((jx - 4) % grid, (jx + 4) % grid):
+                col_grid[y0 + py_off, px_peg] = pal[1]
+                height_grid[y0 + py_off, px_peg] = 0.38
+
+    col = _upscale_nearest(col_grid)
+    nrm = _pixel_height_to_normal(height_grid, strength=2.8)
+    orm = _pack_orm_pixel(rough_grid, metallic=0.0, ao_grid=ao_grid)
     return col, nrm, orm
 
 
 def _gen_wood_timber_pbr(
-    size: int = TEX_SIZE,
+    grid: int = PIXEL_GRID,
     seed: int = 233,
+    rough_min: float = 0.56,
+    rough_max: float = 0.76,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Architectural timber beams/posts/wainscot grain (seamless continuous wood without plank seams)."""
-    broad = _tileable_noise_rect(size, 3, 20, seed)
-    mid = _tileable_noise_rect(size, 6, 52, seed + 19)
-    fine = _tileable_noise_rect(size, 14, 112, seed + 41)
-    patina = _fbm(size, [(4, 0.65), (10, 0.35)], seed + 73)
+    """Crisp 16-bit architectural timber beams, posts, rafters, frames & wainscoting (NO butt joints!)."""
+    pal = [
+        _hex_rgb("#56341E"),  # 0: subtle cedar board groove / dark grain
+        _hex_rgb("#74482B"),  # 1: rich warm chestnut grain
+        _hex_rgb("#905C38"),  # 2: warm cedar timber mid
+        _hex_rgb("#AB7349"),  # 3: sunlit honey-chestnut
+        _hex_rgb("#C48D5E"),  # 4: warm edge highlight
+    ]
+    broad = _tileable_noise_rect(grid, 3, 18, seed)
+    mid = _tileable_noise_rect(grid, 6, 44, seed + 19)
+    fine = _tileable_noise_rect(grid, 14, 72, seed + 41)
+    grain = np.clip(0.45 * broad + 0.35 * mid + 0.20 * fine, 0.0, 1.0)
 
-    grain = np.clip(0.38 * broad + 0.34 * mid + 0.28 * fine, 0.0, 1.0)
-    streak = np.clip((mid - 0.36) * 1.65, 0.0, 1.0)
-    t = np.clip(0.68 * grain + 0.32 * streak, 0.0, 1.0)
+    # Gentle warm timber tone quantized with 4x4 Bayer dithering
+    tone = np.clip(0.54 + (grain - 0.5) * 0.56, 0.06, 0.96)
+    rng = np.random.default_rng(seed + 83)
+    for _ in range(36):
+        sy = int(rng.integers(0, grid))
+        sx = int(rng.integers(0, grid))
+        slen = int(rng.integers(14, 48))
+        delta = -0.18 if rng.random() < 0.58 else 0.14
+        for dx in range(slen):
+            tone[sy, (sx + dx) % grid] = np.clip(tone[sy, (sx + dx) % grid] + delta, 0.05, 0.96)
 
-    val = np.clip(0.46 + (t - 0.5) * 0.36 + (patina - 0.5) * 0.14, 0.14, 0.88)
-    col = np.stack([
-        np.clip(val * 1.06, 0.0, 1.0),
-        np.clip(val * 0.84, 0.0, 1.0),
-        np.clip(val * 0.64, 0.0, 1.0),
-    ], axis=-1)
-    nrm = _height_to_normal(t, strength=2.8)
-    rough = 0.44 + (1.0 - t) * 0.18 + (patina - 0.5) * 0.08
-    orm = _pack_orm(np.clip(rough, 0.38, 0.68), metallic=0.0)
-    return col, nrm, orm
+    col_grid = _bayer_quantize(tone, pal, dither=0.40)
+    height_grid = np.clip(0.52 + (grain - 0.5) * 0.32, 0.25, 0.85)
+    ao_grid = np.ones((grid, grid), dtype=np.float32)
+
+    # Subtle fitted board seam every 32 art-pixels (looks gorgeous on ceiling slats & wainscoting!)
+    for y_seam in range(0, grid, 32):
+        col_grid[y_seam, :] = pal[0]
+        col_grid[(y_seam + 1) % grid, :] = pal[4]
+        height_grid[y_seam, :] = 0.16
+        height_grid[(y_seam + 1) % grid, :] = 0.82
+        ao_grid[y_seam, :] = 0.68
+
+    rough_grid = rough_min + (rough_max - rough_min) * np.clip(1.0 - grain * 0.65, 0.0, 1.0)
+    return _upscale_nearest(col_grid), _pixel_height_to_normal(height_grid, strength=2.3), _pack_orm_pixel(rough_grid, metallic=0.0, ao_grid=ao_grid)
 
 
-def _gen_tatami_pbr(size: int = TEX_SIZE, seed: int = 101) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Authentic aged Kyoto woven igusa rush tatami with horizontal reed normal map & patina."""
-    y = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[:, None]
-    x = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[None, :]
-
-    reeds = 84
-    reed_phase = y * reeds * 2.0 * math.pi
-    reed_ridge = 0.5 + 0.5 * np.sin(reed_phase)
-
+def _gen_tatami_pbr(grid: int = PIXEL_GRID, seed: int = 101) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Sunlit warm matcha-gold 16-bit Kyoto woven igusa rush tatami with crisp pixel rush rows & stitches."""
+    pal = [
+        _hex_rgb("#868C4B"),  # 0: warm olive rush groove shadow
+        _hex_rgb("#9DA35E"),  # 1: matcha rush mid-groove
+        _hex_rgb("#B8BC74"),  # 2: sunlit warm matcha-gold tatami
+        _hex_rgb("#C9CC84"),  # 3: bright golden-matcha rush top
+        _hex_rgb("#DCDE9C"),  # 4: warm sunlit highlight shimmer
+    ]
+    yy, xx = np.mgrid[0:grid, 0:grid]
     rng = np.random.default_rng(seed)
-    reed_idx = np.floor(y[:, 0] * reeds).astype(np.int32) % reeds
-    reed_tone = rng.uniform(-0.048, 0.048, size=reeds).astype(np.float32)[reed_idx][:, None]
 
-    # Alternating warp stitches every reed
-    warp_phase = (x * 42.0 + (reed_idx[:, None] % 2) * 0.5) * 2.0 * math.pi
-    warp = 0.5 + 0.5 * np.cos(warp_phase)
-    weave = 0.60 * reed_ridge + 0.40 * (reed_ridge * (0.65 + 0.35 * warp))
+    # 64 crisp horizontal igusa rush rows (2 art-pixels per rush: bright ridge + shaded groove!)
+    rush_id = yy // 2
+    is_ridge = (yy % 2) == 0
+    rush_var = rng.uniform(-0.08, 0.08, size=grid // 2).astype(np.float32)[rush_id]
+    macro = _fbm(grid, [(3, 0.60), (7, 0.40)], seed + 13)
 
-    macro = _fbm(size, [(3, 0.55), (8, 0.30), (20, 0.15)], seed + 13)
-    # Aged realistic Kyoto olive-straw patina (NOT neon lime!)
-    base_r = np.float32(0.565)
-    base_g = np.float32(0.545)
-    base_b = np.float32(0.365)
+    # Alternating woven warp stitch notches every 8 px horizontally, staggered by 4 px on odd rushes
+    stitch = ((xx + (rush_id % 2) * 4) % 8 == 0) & is_ridge
 
-    shade = (weave - 0.5) * 0.17 + (macro - 0.5) * 0.11 + reed_tone
-    r = np.clip(base_r + shade * 1.04, 0.0, 1.0)
-    g = np.clip(base_g + shade * 0.98 + (macro - 0.5) * 0.025, 0.0, 1.0)
-    b = np.clip(base_b + shade * 0.72, 0.0, 1.0)
-    col = np.stack([r, g, b], axis=-1)
+    field = np.where(is_ridge, 0.68, 0.34) + rush_var + (macro - 0.5) * 0.24
+    field = np.where(stitch, field - 0.20, field)
+    col_grid = _bayer_quantize(np.clip(field, 0.0, 1.0), pal, dither=0.34)
 
-    height = np.clip(0.82 * weave + 0.18 * macro, 0.0, 1.0)
-    nrm = _height_to_normal(height, strength=3.4)
-    # Slightly smoother on raised reed tops (0.72), matte in valleys (0.86)
-    rough = 0.86 - 0.14 * weave + (macro - 0.5) * 0.04
-    orm = _pack_orm(np.clip(rough, 0.72, 0.88), metallic=0.0)
-    return col, nrm, orm
+    height_grid = np.where(is_ridge, 0.78, 0.28).astype(np.float32) + (macro - 0.5) * 0.10
+    height_grid = np.where(stitch, 0.42, height_grid)
+    rough_grid = np.where(is_ridge, 0.74, 0.88).astype(np.float32)
+    return _upscale_nearest(col_grid), _pixel_height_to_normal(height_grid, strength=2.8), _pack_orm_pixel(rough_grid, metallic=0.0)
+
+
+def _gen_heri_pbr(
+    style: str = "indigo",
+    grid: int = PIXEL_GRID,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Crisp 16-bit pixel-woven Japanese geometric diamond brocade tatami heri cloth border!"""
+    if style == "forest":
+        pal = [_hex_rgb("#1B3326"), _hex_rgb("#2A4B38"), _hex_rgb("#406E52"), _hex_rgb("#609470")]
+    elif style == "midnight":
+        pal = [_hex_rgb("#16213B"), _hex_rgb("#24355C"), _hex_rgb("#395082"), _hex_rgb("#5A75AD")]
+    else:  # Kyoto indigo
+        pal = [_hex_rgb("#1C2842"), _hex_rgb("#2A3959"), _hex_rgb("#405785"), _hex_rgb("#617BB0")]
+
+    yy, xx = np.mgrid[0:grid, 0:grid]
+    # Classic 8x8 pixel Japanese hishi (diamond) woven brocade motif
+    dx = np.abs((xx % 8) - 4)
+    dy = np.abs((yy % 8) - 4)
+    manh = dx + dy
+    weave = ((xx + yy) % 2) * 0.14
+    field = np.full((grid, grid), 0.34, dtype=np.float32) + weave
+    field = np.where(manh == 3, 0.72, field)
+    field = np.where(manh == 0, 0.92, field)
+    field = np.where(manh == 4, 0.14, field)
+
+    col_grid = _bayer_quantize(np.clip(field, 0.0, 1.0), pal, dither=0.20)
+    height_grid = np.clip(field, 0.15, 0.92)
+    rough_grid = np.full((grid, grid), 0.82, dtype=np.float32)
+    return _upscale_nearest(col_grid), _pixel_height_to_normal(height_grid, strength=1.8), _pack_orm_pixel(rough_grid, metallic=0.0)
 
 
 def _gen_plaster_pbr(
-    base_rgb: tuple[float, float, float] = (0.70, 0.65, 0.56),
-    size: int = TEX_SIZE,
+    palette_hex: list[str] | None = None,
+    grid: int = PIXEL_GRID,
     seed: int = 301,
-    vertical_grime: bool = True,
+    vertical_patina: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Weathered Japanese shikkui/juraku hand-troweled clay plaster with baseboard grime near v=0."""
-    y = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[:, None]
+    """Warm creamy Kyoto washi-plaster (shikkui/juraku) with gentle 4x4 Bayer pixel dither & straw flecks!"""
+    if palette_hex is None:
+        palette_hex = ["#C7B490", "#D6C5A3", "#E2D3B2", "#EFE4CA", "#F8F0DC"]
 
-    # Broad sweeping plaster trowel clouds + fine mineral grit
-    trowel_a = _tileable_noise_rect(size, 5, 8, seed)
-    trowel_b = _tileable_noise_rect(size, 11, 7, seed + 17)
-    cloud = _fbm(size, [(4, 0.45), (12, 0.35), (28, 0.20)], seed + 31)
-    grit = _tileable_noise(size, 64, seed + 53)
-
+    y = np.linspace(0.0, 1.0, grid, endpoint=False, dtype=np.float32)[:, None]
+    trowel_a = _tileable_noise_rect(grid, 4, 7, seed)
+    trowel_b = _tileable_noise_rect(grid, 9, 6, seed + 17)
+    cloud = _fbm(grid, [(4, 0.55), (10, 0.45)], seed + 31)
     trowel = 0.50 * trowel_a + 0.30 * trowel_b + 0.20 * cloud
-    # Subtle trowel ridge highlight
-    ridge = np.abs(trowel_a - trowel_b)
 
-    # Vertical patina: lived-in dark warm baseboard grime near Z=0 (v < 0.20) & subtle ceiling shadow (v > 0.86)
-    if vertical_grime:
-        base_grime = (np.clip((0.22 - y) / 0.22, 0.0, 1.0) ** 1.7) * (0.65 + 0.70 * cloud)
-        top_shade = np.clip((y - 0.84) / 0.16, 0.0, 1.0) ** 1.6 * 0.18
+    # Gentle cozy warm-ochre baseboard warmth (v < 0.18) & soft upper corner shade (v > 0.90)
+    if vertical_patina:
+        base_warm = (np.clip((0.18 - y) / 0.18, 0.0, 1.0) ** 1.5) * 0.28
+        top_shade = (np.clip((y - 0.88) / 0.12, 0.0, 1.0) ** 1.5) * 0.14
     else:
-        base_grime = np.zeros((size, size), dtype=np.float32)
-        top_shade = np.zeros((size, size), dtype=np.float32)
+        base_warm = np.zeros((grid, 1), dtype=np.float32)
+        top_shade = np.zeros((grid, 1), dtype=np.float32)
 
-    delta = (trowel - 0.5) * 0.12 + (grit - 0.5) * 0.045 - ridge * 0.04
-    grime_mul = np.clip(1.0 - base_grime * 0.34 - top_shade, 0.55, 1.0)
+    field = np.clip(0.64 + (trowel - 0.5) * 0.44 - base_warm - top_shade, 0.02, 0.98)
+    col_grid = _bayer_quantize(field, palette_hex, dither=0.46)
 
-    r = np.clip((base_rgb[0] + delta * 1.00) * grime_mul, 0.0, 1.0)
-    g = np.clip((base_rgb[1] + delta * 0.96) * (grime_mul * (1.0 - base_grime * 0.04)), 0.0, 1.0)
-    b = np.clip((base_rgb[2] + delta * 0.88) * (grime_mul * (1.0 - base_grime * 0.08)), 0.0, 1.0)
-    col = np.stack([r, g, b], axis=-1)
+    # Subtle handcrafted 1-px juraku straw/clay flecks (adds authentic Japanese plaster warmth!)
+    rng = np.random.default_rng(seed + 59)
+    fleck_dark = _hex_rgb(palette_hex[0])
+    fleck_light = _hex_rgb(palette_hex[-1])
+    height_grid = np.clip(0.50 + (trowel - 0.5) * 0.42, 0.15, 0.90)
+    for _ in range(95):
+        fy = int(rng.integers(0, grid))
+        fx = int(rng.integers(0, grid))
+        if rng.random() < 0.65:
+            col_grid[fy, fx] = fleck_dark
+            height_grid[fy, fx] = 0.34
+        else:
+            col_grid[fy, fx] = fleck_light
+            height_grid[fy, fx] = 0.78
 
-    height = np.clip(0.60 * trowel + 0.25 * grit + 0.15 * (1.0 - ridge), 0.0, 1.0)
-    nrm = _height_to_normal(height, strength=2.6)
-    rough = 0.82 + 0.10 * (1.0 - trowel) + base_grime * 0.05
-    orm = _pack_orm(np.clip(rough, 0.80, 0.94), metallic=0.0)
-    return col, nrm, orm
+    rough_grid = np.clip(0.84 + (0.5 - trowel) * 0.10, 0.78, 0.92)
+    return _upscale_nearest(col_grid), _pixel_height_to_normal(height_grid, strength=1.9), _pack_orm_pixel(rough_grid, metallic=0.0)
 
 
 def _gen_wet_slate_pbr(
-    size: int = TEX_SIZE,
+    grid: int = PIXEL_GRID,
     seed: int = 611,
     tiles: int = 3,
     moss_amount: float = 0.22,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Wet Kyoto dark slate / mossy flagstone with recessed grout seams & damp satin sheen (0.18-0.38)."""
-    y = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[:, None]
-    x = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[None, :]
+    """Crisp 16-bit Kyoto weathered granite flagstone / mossy boulder / kitchen stoneware counter!
 
-    rock = _fbm(size, [(4, 0.45), (12, 0.30), (28, 0.15), (56, 0.10)], seed)
-    wet_pockets = _fbm(size, [(3, 0.65), (9, 0.35)], seed + 29)
-    moss_noise = _fbm(size, [(5, 0.6), (16, 0.4)], seed + 61)
+    Maintains ~78-85% warm Kyoto weathered gray-taupe granite with tasteful moss tufts (~15-22%)
+    so carved Toro lanterns & boulders read unmistakably as stone, never neon green!
+    """
+    if moss_amount > 0.0:
+        stone_pal = ["#525858", "#6B7271", "#878E8B", "#A5ACA6", "#C2C7BF"]
+    else:
+        # Kitchen dark stoneware slate counter (rich cool slate, not pure black!)
+        stone_pal = ["#2F363D", "#414A53", "#56616C", "#6E7B86", "#8A97A2"]
+    moss_pal = ["#3D5E32", "#527B3E", "#6E9A4E", "#8BB85F"]
+
+    rock = _fbm(grid, [(4, 0.50), (10, 0.35), (20, 0.15)], seed)
+    moss_noise = _fbm(grid, [(5, 0.58), (12, 0.42)], seed + 61)
+    yy, xx = np.mgrid[0:grid, 0:grid]
+
+    grout_mask = np.zeros((grid, grid), dtype=bool)
+    bevel_hi = np.zeros((grid, grid), dtype=bool)
+    bevel_lo = np.zeros((grid, grid), dtype=bool)
+    t_var = np.zeros((grid, grid), dtype=np.float32)
 
     if tiles > 0:
-        # Running-bond Kyoto stone flagstones
-        row_idx = np.floor(y[:, 0] * tiles).astype(np.int32) % tiles
-        x_shift = (x + (row_idx[:, None] % 2) * 0.5 / tiles) % 1.0
-        fx = (x_shift * tiles) % 1.0
-        fy = (y * tiles) % 1.0
-        dx = np.minimum(fx, 1.0 - fx)
-        dy = np.minimum(fy, 1.0 - fy)
-        edge = np.minimum(dx, dy)
-        grout = np.clip(edge / 0.052, 0.0, 1.0)
-        grout = grout * grout * (3.0 - 2.0 * grout)
+        step = grid // tiles
+        row_i = (yy // step) % tiles
+        xs = (xx + (row_i % 2) * (step // 2)) % grid
+        lx = xs % step
+        ly = yy % step
+        grout_mask = (lx == 0) | (ly == 0)
+        bevel_hi = ((lx == 1) | (ly == 1)) & (~grout_mask)
+        bevel_lo = ((lx == step - 1) | (ly == step - 1)) & (~grout_mask)
         rng = np.random.default_rng(seed + 89)
-        tx = np.floor(x_shift * tiles).astype(np.int32) % tiles
-        ty = np.floor(y * tiles).astype(np.int32) % tiles
-        t_var = rng.uniform(-0.045, 0.045, size=(tiles, tiles)).astype(np.float32)[ty, tx]
-    else:
-        grout = np.ones((size, size), dtype=np.float32)
-        t_var = np.zeros((size, size), dtype=np.float32)
+        tx = (xs // step) % tiles
+        ty = row_i
+        t_var = rng.uniform(-0.14, 0.14, size=(tiles, tiles)).astype(np.float32)[ty, tx]
 
-    # Deep charcoal-blue Kyoto slate base
-    sr = np.clip(0.24 + (rock - 0.5) * 0.14 + t_var, 0.08, 0.50)
-    sg = np.clip(0.26 + (rock - 0.5) * 0.14 + t_var, 0.08, 0.52)
-    sb = np.clip(0.28 + (rock - 0.5) * 0.15 + t_var, 0.09, 0.55)
+    stone_field = np.clip(0.52 + (rock - 0.5) * 0.56 + t_var, 0.04, 0.96)
+    stone_field = np.where(bevel_hi, np.clip(stone_field + 0.24, 0.0, 1.0), stone_field)
+    stone_field = np.where(bevel_lo, np.clip(stone_field - 0.20, 0.0, 1.0), stone_field)
+    col_grid = _bayer_quantize(stone_field, stone_pal, dither=0.38)
 
-    # Organic dark moss clinging preferentially near stone crevices & shaded patches
-    crevice_boost = (1.0 - grout) * 0.45
-    moss = np.clip((moss_noise + crevice_boost - (0.62 - moss_amount * 0.45)) / 0.22, 0.0, 1.0) * moss_amount
-    r = sr * (1.0 - moss) + 0.17 * moss
-    g = sg * (1.0 - moss) + 0.27 * moss
-    b = sb * (1.0 - moss) + 0.13 * moss
+    height_grid = np.clip(0.45 + rock * 0.35, 0.25, 0.85)
+    height_grid = np.where(bevel_hi, 0.90, height_grid)
+    height_grid = np.where(bevel_lo, 0.40, height_grid)
+    height_grid = np.where(grout_mask, 0.05, height_grid)
+    ao_grid = np.where(grout_mask, 0.48, 1.0).astype(np.float32)
 
-    # Recessed dark mortar grout
-    ao = 0.38 + 0.62 * grout
-    col = np.clip(np.stack([r * ao, g * ao, b * ao], axis=-1), 0.0, 1.0)
+    if tiles > 0:
+        col_grid[grout_mask] = _hex_rgb("#39403F")
 
-    height = np.clip(grout * (0.55 + 0.45 * rock), 0.0, 1.0)
-    nrm = _height_to_normal(height, strength=4.6)
+    # Tasteful pixel-clustered Kyoto moss patches clinging gently to stone crevices (~15-24% coverage!)
+    moss_mask = np.zeros((grid, grid), dtype=bool)
+    if moss_amount > 0.0:
+        crevice = grout_mask.astype(np.float32) * 0.22 + bevel_lo.astype(np.float32) * 0.10
+        thresh = 0.72 - moss_amount * 0.34
+        bayer = _bayer_tile(grid, grid)
+        moss_score = moss_noise + crevice + (bayer - 0.5) * 0.08
+        moss_mask = moss_score > thresh
+        moss_col = _bayer_quantize(np.clip((moss_noise - thresh + 0.16) * 2.4, 0.0, 1.0), moss_pal, dither=0.36)
+        col_grid = np.where(moss_mask[:, :, None], moss_col, col_grid)
+        height_grid = np.where(moss_mask, np.clip(height_grid + 0.10, 0.0, 0.96), height_grid)
 
-    # Damp satin sheen on slate (0.18-0.38), matte in grout/moss (0.82)
-    stone_r = 0.18 + 0.20 * wet_pockets + (rock - 0.5) * 0.06
-    rough = stone_r * grout * (1.0 - moss * 0.7) + 0.84 * (1.0 - grout * (1.0 - moss * 0.7))
-    orm = _pack_orm(np.clip(rough, 0.18, 0.88), metallic=0.0, ao=ao)
-    return col, nrm, orm
+    rough_stone = 0.42 if moss_amount == 0.0 else 0.66
+    rough_grid = np.full((grid, grid), rough_stone, dtype=np.float32) + (0.5 - rock) * 0.10
+    rough_grid = np.where(grout_mask | moss_mask, 0.88, rough_grid)
+    return _upscale_nearest(col_grid), _pixel_height_to_normal(height_grid, strength=3.4), _pack_orm_pixel(rough_grid, metallic=0.0, ao_grid=ao_grid)
 
 
-def _gen_kitchen_tile_pbr(size: int = TEX_SIZE, seed: int = 641) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Moody hand-glazed Japanese stoneware kitchen tiles with recessed mortar grout & kiln sheen."""
-    y = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[:, None]
-    x = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[None, :]
+def _gen_kitchen_tile_pbr(grid: int = PIXEL_GRID, seed: int = 641) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Rich glazed sage-teal 16-bit ceramic kitchen backsplash tiles with crisp cream pixel grout & glaze glints!"""
+    tile_pal = [
+        _hex_rgb("#386862"),  # 0: deep kiln edge / shadow
+        _hex_rgb("#4B837B"),  # 1: rich sage-teal glaze
+        _hex_rgb("#609F95"),  # 2: sunlit warm sage-teal
+        _hex_rgb("#7BBAB0"),  # 3: bright top/left glaze bevel
+        _hex_rgb("#BCE5DA"),  # 4: crisp pixel ceramic specular glint!
+    ]
+    grout_rgb = _hex_rgb("#ECE2CC")  # crisp warm cream pixel grout!
 
-    cols, rows = 4, 8
-    row_i = np.floor(y[:, 0] * rows).astype(np.int32) % rows
-    xs = (x + (row_i[:, None] % 2) * (0.5 / cols)) % 1.0
-    fx = (xs * cols) % 1.0
-    fy = (y * rows) % 1.0
-    tx = np.floor(xs * cols).astype(np.int32) % cols
-    ty = np.floor(y * rows).astype(np.int32) % rows
+    tw, th = 32, 16  # 4 cols x 8 rows in 128x128!
+    yy, xx = np.mgrid[0:grid, 0:grid]
+    row_i = yy // th
+    xs = (xx + (row_i % 2) * (tw // 2)) % grid
+    lx = xs % tw
+    ly = yy % th
+    tx = xs // tw
+    ty = row_i
 
     rng = np.random.default_rng(seed)
-    t_var = rng.uniform(-0.06, 0.06, size=(rows, cols)).astype(np.float32)[ty, tx]
-    glaze = _fbm(size, [(5, 0.55), (14, 0.30), (32, 0.15)], seed + 11)
+    t_var = rng.uniform(-0.18, 0.18, size=(grid // th, grid // tw)).astype(np.float32)[ty, tx]
+    glaze = _fbm(grid, [(5, 0.6), (12, 0.4)], seed + 11)
 
-    # Curved pillowed stoneware tile face
-    px = np.sin(fx * math.pi)
-    py = np.sin(fy * math.pi)
-    pillow = np.power(np.clip(px * py, 0.0, 1.0), 0.32)
+    # Subtle pillowed tile dome on pixel grid
+    fx = (lx + 0.5) / tw
+    fy = (ly + 0.5) / th
+    pillow = np.sin(fx * math.pi) * np.sin(fy * math.pi)
 
-    dx = np.minimum(fx, 1.0 - fx)
-    dy = np.minimum(fy, 1.0 - fy)
-    grout_x = np.clip(dx / 0.042, 0.0, 1.0)
-    grout_y = np.clip(dy / 0.070, 0.0, 1.0)
-    tile_mask = np.minimum(grout_x, grout_y)
-    tile_mask = tile_mask * tile_mask * (3.0 - 2.0 * tile_mask)
+    tone = np.clip(0.46 + t_var + (glaze - 0.5) * 0.28 + (pillow - 0.5) * 0.22, 0.08, 0.88)
+    col_grid = _bayer_quantize(tone, tile_pal[:4], dither=0.35)
+    height_grid = np.clip(0.55 + pillow * 0.35, 0.20, 0.92)
 
-    # Rich Kyoto smoked celadon-slate & warm kiln-edge stoneware glaze
-    edge_warm = (1.0 - pillow) * 0.18
-    r = 0.25 + t_var + (glaze - 0.5) * 0.08 + edge_warm * 0.45
-    g = 0.31 + t_var * 0.9 + (glaze - 0.5) * 0.09 + edge_warm * 0.25
-    b = 0.30 + t_var * 0.8 + (glaze - 0.5) * 0.08 + edge_warm * 0.10
+    # Crisp 1-px cream grout border
+    is_grout = (lx == 0) | (ly == 0)
+    # Crisp 1-px top-left bright kiln bevel & bottom-right kiln shadow (row 0 is bottom in UV, so top is ly == th - 1!)
+    is_hi = ((lx == 1) | (ly == th - 1)) & (~is_grout)
+    is_lo = ((lx == tw - 1) | (ly == 1)) & (~is_grout)
 
-    gr, gg, gb = 0.20, 0.19, 0.17
-    r = r * tile_mask + gr * (1.0 - tile_mask)
-    g = g * tile_mask + gg * (1.0 - tile_mask)
-    b = b * tile_mask + gb * (1.0 - tile_mask)
-    col = np.clip(np.stack([r, g, b], axis=-1), 0.0, 1.0)
+    col_grid[is_lo] = tile_pal[0]
+    col_grid[is_hi] = tile_pal[3]
+    col_grid[is_grout] = grout_rgb
 
-    height = np.clip(tile_mask * (0.62 + 0.28 * pillow + 0.10 * glaze), 0.0, 1.0)
-    nrm = _height_to_normal(height, strength=4.2)
+    # Charming handcrafted 3-pixel L-shaped specular glint in upper-left of every glazed tile!
+    is_glint = ((lx == 3) & (ly == th - 3)) | ((lx == 4) & (ly == th - 3)) | ((lx == 3) & (ly == th - 4))
+    col_grid[is_glint] = tile_pal[4]
 
-    rough = (0.18 + 0.12 * glaze) * tile_mask + 0.88 * (1.0 - tile_mask)
-    orm = _pack_orm(np.clip(rough, 0.16, 0.90), metallic=0.0)
-    return col, nrm, orm
+    height_grid[is_hi] = 0.86
+    height_grid[is_lo] = 0.44
+    height_grid[is_grout] = 0.04
+
+    rough_grid = np.where(is_grout, 0.88, 0.22 + (0.5 - glaze) * 0.08).astype(np.float32)
+    ao_grid = np.where(is_grout, 0.72, 1.0).astype(np.float32)
+    return _upscale_nearest(col_grid), _pixel_height_to_normal(height_grid, strength=3.4), _pack_orm_pixel(rough_grid, metallic=0.0, ao_grid=ao_grid)
 
 
-def _gen_washi_pbr(size: int = TEX_SIZE, seed: int = 501) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Translucent handmade kozo mulberry shoji rice paper with delicate fiber normal map."""
-    soft = _fbm(size, [(4, 0.55), (12, 0.30), (28, 0.15)], seed)
+def _gen_washi_pbr(grid: int = PIXEL_GRID, seed: int = 501) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Luminous sunlit handmade Japanese shoji rice paper with crisp 1-px mulberry kozo fibers."""
+    pal = ["#EBD6AC", "#F6E6C2", "#FFF2D4", "#FFF9E8"]
+    soft = _fbm(grid, [(4, 0.6), (10, 0.4)], seed)
+    col_grid = _bayer_quantize(np.clip(0.55 + (soft - 0.5) * 0.55, 0.05, 0.98), pal, dither=0.42)
+    height_grid = np.clip(0.50 + (soft - 0.5) * 0.22, 0.30, 0.72)
+
     rng = np.random.default_rng(seed + 23)
-    fibers = np.zeros((size, size), dtype=np.float32)
-    for _ in range(140):
-        x0 = rng.integers(0, size)
-        y0 = rng.integers(0, size)
-        ang = rng.uniform(0, math.pi * 2)
-        length = rng.integers(14, 42)
+    fiber_col = _hex_rgb("#DEC496")
+    for _ in range(72):
+        x0 = int(rng.integers(0, grid))
+        y0 = int(rng.integers(0, grid))
+        dx_step = int(rng.choice([-1, 0, 1, 1]))
+        dy_step = int(rng.choice([-1, 0, 1]))
+        if dx_step == 0 and dy_step == 0:
+            dx_step = 1
+        length = int(rng.integers(3, 8))
         for s in range(length):
-            px = int(x0 + math.cos(ang) * s) % size
-            py = int(y0 + math.sin(ang) * s) % size
-            fibers[py, px] = 1.0
-    # Slight blur on fibers so normal map is smooth & compresses compactly
-    fib_blur = 0.25 * (
-        fibers + np.roll(fibers, 1, axis=0) + np.roll(fibers, 1, axis=1) + np.roll(fibers, -1, axis=1)
-    )
+            px = (x0 + dx_step * s) % grid
+            py = (y0 + dy_step * s) % grid
+            col_grid[py, px] = fiber_col
+            height_grid[py, px] = 0.78
 
-    r = np.clip(0.92 + (soft - 0.5) * 0.07 - fib_blur * 0.05, 0.0, 1.0)
-    g = np.clip(0.86 + (soft - 0.5) * 0.08 - fib_blur * 0.06, 0.0, 1.0)
-    b = np.clip(0.74 + (soft - 0.5) * 0.09 - fib_blur * 0.07, 0.0, 1.0)
-    col = np.stack([r, g, b], axis=-1)
-    nrm = _height_to_normal(np.clip(0.65 * soft + 0.35 * fib_blur, 0.0, 1.0), strength=1.4)
-    orm = _pack_orm(np.clip(0.78 + 0.10 * (1.0 - soft), 0.75, 0.90), metallic=0.0)
-    return col, nrm, orm
+    rough_grid = np.full((grid, grid), 0.78, dtype=np.float32)
+    return _upscale_nearest(col_grid), _pixel_height_to_normal(height_grid, strength=1.2), _pack_orm_pixel(rough_grid, metallic=0.0)
 
 
-def _gen_bamboo_fence_pbr(size: int = TEX_SIZE, seed: int = 701) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Aged weathered Kyoto bamboo privacy fence with cylindrical culm curvature & node normal map."""
-    y = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[:, None]
-    x = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[None, :]
+def _gen_bamboo_fence_pbr(grid: int = PIXEL_GRID, seed: int = 701) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Warm sunlit Kyoto bamboo privacy fence (16 crisp vertical culms with node rings & palm cord lashings!)."""
+    pal = [
+        _hex_rgb("#4B3B20"),  # 0: crisp culm crevice outline
+        _hex_rgb("#735C32"),  # 1: shaded weathered bamboo
+        _hex_rgb("#997F49"),  # 2: warm golden-tan bamboo
+        _hex_rgb("#B99F62"),  # 3: sunlit honey bamboo
+        _hex_rgb("#D8C182"),  # 4: warm bamboo ridge highlight
+        _hex_rgb("#ECE0A8"),  # 5: bright node-ring rim gleam
+    ]
+    culms = 16
+    cw = grid // culms  # 8 art-pixels per bamboo culm -> crisp vertical stalks at BOX uv_scale=0.68!
+    yy, xx = np.mgrid[0:grid, 0:grid]
+    c_idx = xx // cw
+    lx = xx % cw
 
-    culms = 12
-    fx = (x * culms) % 1.0
-    c_idx = np.floor(x[0, :] * culms).astype(np.int32) % culms
     rng = np.random.default_rng(seed)
-    c_var = rng.uniform(-0.07, 0.07, size=culms).astype(np.float32)[c_idx]
-    node_off = rng.uniform(0.0, 1.0, size=culms).astype(np.float32)[c_idx]
+    c_var = rng.uniform(-0.12, 0.12, size=culms).astype(np.float32)[c_idx]
+    node_ys = rng.integers(12, 44, size=culms)
 
-    cyl = np.power(np.clip(np.sin(fx * math.pi), 0.0, 1.0), 0.65)
-    ny = (y * 3.0 + node_off[None, :]) % 1.0
-    node_ring = np.exp(-((ny - 0.5) / 0.022) ** 2)
-    grain = _tileable_noise_rect(size, 32, 6, seed + 19)
-    weather = _fbm(size, [(4, 0.6), (12, 0.4)], seed + 41)
+    # Cylindrical shading across each 8-px culm
+    fx = (lx + 0.5) / cw
+    cyl = np.sin(fx * math.pi)
+    weather = _fbm(grid, [(4, 0.6), (10, 0.4)], seed + 41)
 
-    crevice = np.clip(np.minimum(fx, 1.0 - fx) / 0.07, 0.0, 1.0)
-    # Aged darkened smoked-tan Kyoto bamboo (rich moody tone, not bright toy yellow!)
-    ao = 0.25 + 0.75 * crevice
-    r = np.clip((0.50 + c_var[None, :] + (grain - 0.5) * 0.06 + (weather - 0.5) * 0.09) * ao - node_ring * 0.12, 0.06, 0.80)
-    g = np.clip((0.41 + c_var[None, :] * 0.85 + (grain - 0.5) * 0.05 + (weather - 0.5) * 0.08) * ao - node_ring * 0.11, 0.05, 0.72)
-    b = np.clip((0.25 + c_var[None, :] * 0.55 + (grain - 0.5) * 0.04 + (weather - 0.5) * 0.06) * ao - node_ring * 0.07, 0.03, 0.52)
-    col = np.stack([r, g, b], axis=-1)
+    field = np.clip(0.16 + cyl * 0.68 + c_var + (weather - 0.5) * 0.16, 0.04, 0.94)
+    col_grid = _bayer_quantize(field, pal[1:5], dither=0.34)
+    height_grid = np.clip(cyl * 0.85, 0.05, 0.90)
+    ao_grid = np.ones((grid, grid), dtype=np.float32)
 
-    height = np.clip(cyl * 0.78 + node_ring * 0.14 + grain * 0.08, 0.0, 1.0)
-    nrm = _height_to_normal(height, strength=4.2)
-    rough = 0.42 + 0.24 * (1.0 - cyl) + 0.12 * (1.0 - weather)
-    orm = _pack_orm(np.clip(rough, 0.36, 0.80), metallic=0.0, ao=ao)
-    return col, nrm, orm
+    # Crisp 1-px shadow crevice between adjacent bamboo stalks
+    is_gap = lx == 0
+    col_grid[is_gap] = pal[0]
+    height_grid[is_gap] = 0.04
+    ao_grid[is_gap] = 0.44
+
+    # Staggered crisp 2-px horizontal bamboo node rings on each culm!
+    for c in range(culms):
+        x0, x1 = c * cw + 1, (c + 1) * cw
+        for k in range(3):
+            ny = (int(node_ys[c]) + k * 42) % grid
+            col_grid[ny, x0:x1] = pal[0]
+            col_grid[(ny + 1) % grid, x0:x1] = pal[5]
+            height_grid[ny, x0:x1] = 0.25
+            height_grid[(ny + 1) % grid, x0:x1] = 0.96
+
+    # Horizontal split-bamboo rails + black palm cord knots (authentic Kyoto kenninji-gaki!)
+    cord_dark = _hex_rgb("#2C2119")
+    cord_mid = _hex_rgb("#543F2F")
+    for cy in (32, 96):
+        for dy in (-1, 0, 1):
+            ry = (cy + dy) % grid
+            col_grid[ry, :] = pal[2] if dy == 0 else pal[1]
+            height_grid[ry, :] = 0.92 if dy == 0 else 0.72
+        for knot_x in range(4, grid, 32):
+            for dy in (-2, -1, 0, 1, 2):
+                for dx in (-1, 0, 1):
+                    col_grid[(cy + dy) % grid, (knot_x + dx) % grid] = cord_dark if ((dx + dy) % 2 == 0) else cord_mid
+                    height_grid[(cy + dy) % grid, (knot_x + dx) % grid] = 0.98
+
+    rough_grid = np.clip(0.48 + (1.0 - cyl) * 0.24, 0.42, 0.82)
+    return _upscale_nearest(col_grid), _pixel_height_to_normal(height_grid, strength=3.6), _pack_orm_pixel(rough_grid, metallic=0.0, ao_grid=ao_grid)
 
 
-def _gen_pond_water_pbr(size: int = TEX_SIZE, seed: int = 841) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Moody glossy dark-teal Kyoto koi pond water (roughness 0.04!) with gentle ripple normal map."""
-    y = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[:, None]
-    x = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[None, :]
+def _gen_pond_water_pbr(grid: int = PIXEL_GRID, seed: int = 841) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Sparkling Studio Ghibli / HD-2D turquoise-teal pixel koi pond with crisp concentric ripples & glints!"""
+    pal = [
+        _hex_rgb("#2B626C"),  # 0: rich deep teal pond trough
+        _hex_rgb("#3B7A84"),  # 1: mid Kyoto pond teal
+        _hex_rgb("#4A8C94"),  # 2: signature cozy turquoise water
+        _hex_rgb("#64AAB0"),  # 3: sunlit bright turquoise
+        _hex_rgb("#8BCECE"),  # 4: shimmering pixel caustic ring
+        _hex_rgb("#CCF5F0"),  # 5: crisp 1-px sparkling ripple glint!
+    ]
+    y = np.linspace(0.0, 1.0, grid, endpoint=False, dtype=np.float32)[:, None]
+    x = np.linspace(0.0, 1.0, grid, endpoint=False, dtype=np.float32)[None, :]
 
-    n1 = _fbm(size, [(4, 0.55), (10, 0.30), (22, 0.15)], seed)
-    # Soft rain-kissed concentric pond ripples (tiled seamlessly via 3x3 wrap)
-    ripples = np.zeros((size, size), dtype=np.float32)
-    for cx, cy, freq in [(0.28, 0.34, 24.0), (0.72, 0.66, 20.0), (0.55, 0.22, 28.0)]:
+    n1 = _fbm(grid, [(4, 0.58), (9, 0.42)], seed)
+    n2 = _fbm(grid, [(6, 0.55), (14, 0.45)], seed + 37)
+    caustic = np.exp(-(((n1 - n2) / 0.070) ** 2))
+
+    # Crisp pixel-art concentric water ripples (tiled seamlessly via wrap)
+    ripple_h = np.zeros((grid, grid), dtype=np.float32)
+    ripple_crest = np.zeros((grid, grid), dtype=bool)
+    for cx, cy, rads in [
+        (0.28, 0.34, (0.06, 0.12, 0.19)),
+        (0.74, 0.68, (0.05, 0.11, 0.17)),
+        (0.56, 0.22, (0.04, 0.10)),
+    ]:
         dx = ((x - cx + 0.5) % 1.0) - 0.5
         dy = ((y - cy + 0.5) % 1.0) - 0.5
         d = np.sqrt(dx * dx + dy * dy)
-        ripples += np.sin(d * freq * 2.0 * math.pi) * np.exp(-d * 9.0) * 0.22
+        for rad in rads:
+            band = np.abs(d - rad)
+            ripple_h += np.exp(-((band / 0.018) ** 2)) * 0.28
+            # Crisp 1-pixel bright sparkle arc along upper-left side of each ripple ring
+            ripple_crest |= (band < 0.0085) & ((dx + dy) < 0.06)
 
-    # Rich atmospheric Kyoto deep jade-teal water with faint twilight caustics (catches lantern & sky sheen!)
-    n2 = _fbm(size, [(6, 0.55), (16, 0.45)], seed + 37)
-    caustic = np.exp(-(((n1 - n2) / 0.075) ** 2)) * 0.14
-    r = np.clip(0.065 + (n1 - 0.5) * 0.04 + caustic * 0.55, 0.02, 0.24)
-    g = np.clip(0.215 + (n1 - 0.5) * 0.07 + caustic * 0.85, 0.08, 0.42)
-    b = np.clip(0.235 + (n1 - 0.5) * 0.07 + caustic * 0.80, 0.09, 0.45)
-    col = np.stack([r, g, b], axis=-1)
+    field = np.clip(0.46 + (n1 - 0.5) * 0.44 + caustic * 0.34 + ripple_h * 0.35, 0.04, 0.94)
+    col_grid = _bayer_quantize(field, pal[:5], dither=0.42)
+    col_grid[ripple_crest] = pal[5]
 
-    height = np.clip(0.50 + (n1 - 0.5) * 0.32 + ripples, 0.0, 1.0)
-    nrm = _height_to_normal(height, strength=1.35)
-    orm = _pack_orm(np.full((size, size), 0.040, dtype=np.float32), metallic=0.04)
-    return col, nrm, orm
+    # Tiny crisp 1-px sunlit water diamond sparkles
+    rng = np.random.default_rng(seed + 111)
+    for _ in range(28):
+        sy = int(rng.integers(0, grid))
+        sx = int(rng.integers(0, grid))
+        col_grid[sy, sx] = pal[5]
+        if rng.random() < 0.45:
+            col_grid[sy, (sx + 1) % grid] = pal[4]
+
+    height_grid = np.clip(0.48 + (n1 - 0.5) * 0.28 + ripple_h * 0.55, 0.05, 0.98)
+    rough_grid = np.full((grid, grid), 0.12, dtype=np.float32)
+    return _upscale_nearest(col_grid), _pixel_height_to_normal(height_grid, strength=1.8), _pack_orm_pixel(rough_grid, metallic=0.04)
 
 
-def _gen_noren_pbr(size: int = TEX_SIZE, seed: int = 401) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Lived-in Kyoto aizome indigo slub linen noren curtain with subtle Seigaiha hem & woven normal."""
-    y = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[:, None]
-    x = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[None, :]
+def _gen_noren_pbr(grid: int = PIXEL_GRID, seed: int = 401) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Crisp 16-bit Kyoto aizome indigo linen noren curtain with razor-sharp pixel Seigaiha wave arcs!"""
+    indigo_pal = ["#172542", "#22365E", "#2F4A7D", "#43639C"]
+    wave_bright = _hex_rgb("#F4ECD8")
+    wave_soft = _hex_rgb("#CBD4E2")
 
-    weave_x = 0.5 + 0.5 * np.sin(x * 96.0 * 2.0 * math.pi)
-    weave_y = 0.5 + 0.5 * np.sin(y * 96.0 * 2.0 * math.pi)
-    slub = _tileable_noise_rect(size, 6, 48, seed + 5)
-    cloth = _fbm(size, [(5, 0.6), (16, 0.4)], seed)
+    yy, xx = np.mgrid[0:grid, 0:grid]
+    y = yy.astype(np.float32) / grid
+    x = xx.astype(np.float32) / grid
 
-    r = 0.075 + (cloth - 0.5) * 0.032 + (slub - 0.5) * 0.018
-    g = 0.115 + (cloth - 0.5) * 0.038 + (slub - 0.5) * 0.020
-    b = 0.205 + (cloth - 0.5) * 0.048 + (slub - 0.5) * 0.025
+    cloth = _fbm(grid, [(4, 0.6), (10, 0.4)], seed)
+    slub = ((xx % 2 == 0) ^ (yy % 2 == 0)).astype(np.float32) * 0.14
+    field = np.clip(0.42 + (cloth - 0.5) * 0.36 + slub, 0.05, 0.95)
+    col_grid = _bayer_quantize(field, indigo_pal, dither=0.35)
 
-    # Subtle weathered white-indigo Seigaiha wave resist arcs on lower third
-    cols, rows = 4.0, 9.0
-    wave_mask = np.zeros((size, size), dtype=np.float32)
-    for row in range(int(rows) - 1, -1, -1):
+    # Crisp pixel-art Seigaiha overlapping concentric wave rings on lower 40% (v < 0.40)
+    cols, rows = 4, 8
+    wave_val = np.zeros((grid, grid), dtype=np.int32)
+    for row in range(rows - 1, -1, -1):
         cy = (row - 0.15) / rows
-        if cy > 0.45:
+        if cy > 0.46:
             continue
         x_off = 0.5 / cols if (row % 2 == 1) else 0.0
-        for col_i in range(-1, int(cols) + 2):
+        for col_i in range(-1, cols + 2):
             cx = (col_i + 0.5) / cols + x_off
             dx = (x - cx) * cols
             dy = (y - cy) * rows * 0.52
             dist = np.sqrt(dx * dx + dy * dy)
             in_disk = dist <= 0.56
-            ring_val = np.zeros_like(dist)
-            for rad in (0.15, 0.29, 0.43):
-                ring_val = np.maximum(ring_val, np.exp(-((dist - rad) / 0.030) ** 2))
-            wave_mask = np.where(in_disk, ring_val, wave_mask)
+            ring = (
+                (np.abs(dist - 0.14) < 0.042)
+                | (np.abs(dist - 0.29) < 0.042)
+                | (np.abs(dist - 0.44) < 0.042)
+            )
+            wave_val = np.where(in_disk, np.where(ring, 2, 0), wave_val)
 
-    band = np.clip((0.40 - y) / 0.035, 0.0, 1.0)
-    w = np.clip(wave_mask * band * 0.62 + np.exp(-((y - 0.41) / 0.006) ** 2) * 0.42, 0.0, 0.72)
-    r = r * (1.0 - w) + 0.68 * w
-    g = g * (1.0 - w) + 0.71 * w
-    b = b * (1.0 - w) + 0.76 * w
-    col = np.clip(np.stack([r, g, b], axis=-1), 0.0, 1.0)
+    in_hem = yy < int(grid * 0.40)
+    col_grid = np.where((wave_val == 2)[:, :, None] & in_hem[:, :, None], wave_bright, col_grid)
+    # Crisp 2-px horizontal resist-dye band & subtle trim line
+    band_y = int(grid * 0.41)
+    col_grid[band_y : band_y + 2, :] = wave_bright
+    col_grid[band_y - 2, :] = wave_soft
 
-    height = np.clip(0.45 * weave_x + 0.45 * weave_y + 0.10 * slub, 0.0, 1.0)
-    nrm = _height_to_normal(height, strength=1.8)
-    orm = _pack_orm(np.clip(0.84 + 0.08 * (1.0 - cloth), 0.80, 0.94), metallic=0.0)
-    return col, nrm, orm
+    height_grid = np.clip(0.48 + slub * 0.35 + (cloth - 0.5) * 0.18, 0.25, 0.80)
+    rough_grid = np.full((grid, grid), 0.84, dtype=np.float32)
+    return _upscale_nearest(col_grid), _pixel_height_to_normal(height_grid, strength=1.5), _pack_orm_pixel(rough_grid, metallic=0.0)
 
 
-def _gen_night_sky_rgb(size: int = TEX_SIZE, seed: int = 901) -> np.ndarray:
-    """Atmospheric Kyoto midnight indigo sky with crisp stars, silver moon halo & distant mountains."""
-    y = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[:, None]
-    x = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[None, :]
+def _gen_sakura_petal_pbr(grid: int = PIXEL_GRID, seed: int = 551) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Vibrant cheerful 16-bit pink-and-cream cherry blossom pixel texture!"""
+    pal = [
+        _hex_rgb("#D56E96"),  # 0: rose blossom depth
+        _hex_rgb("#EE99B9"),  # 1: classic sakura blush pink
+        _hex_rgb("#FFC0D6"),  # 2: bright cheerful cherry pink
+        _hex_rgb("#FFE1EC"),  # 3: sunlit pale pink-cream
+        _hex_rgb("#FFF7FA"),  # 4: pure cream-white petal tip
+    ]
+    n = _fbm(grid, [(4, 0.50), (10, 0.35), (20, 0.15)], seed)
+    col_grid = _bayer_quantize(np.clip(0.58 + (n - 0.5) * 0.72, 0.02, 0.98), pal, dither=0.45)
 
-    r = 0.018 + (1.0 - y) * 0.048
-    g = 0.042 + (1.0 - y) * 0.095
-    b = 0.115 + (1.0 - y) * 0.175
+    # Charming 5-pixel flower highlight clusters sprinkled across the blossom texture
+    rng = np.random.default_rng(seed + 19)
+    for _ in range(44):
+        cy = int(rng.integers(2, grid - 2))
+        cx = int(rng.integers(2, grid - 2))
+        col_grid[cy, cx] = _hex_rgb("#FFD86B")  # tiny golden stamen pixel!
+        for dy, dx in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+            col_grid[cy + dy, cx + dx] = pal[4]
 
-    mist = _fbm(size, [(4, 0.6), (10, 0.4)], seed)
-    r = r + (mist - 0.5) * 0.025
-    g = g + (mist - 0.5) * 0.040
-    b = b + (mist - 0.5) * 0.065
+    height_grid = np.clip(0.45 + n * 0.45, 0.15, 0.92)
+    rough_grid = np.full((grid, grid), 0.62, dtype=np.float32)
+    return _upscale_nearest(col_grid), _pixel_height_to_normal(height_grid, strength=1.5), _pack_orm_pixel(rough_grid, metallic=0.0)
 
-    # Soft lunar halo around upper right of moon window
-    halo = np.exp(-(((x - 0.58) ** 2 + (y - 0.64) ** 2) / 0.055)) * 0.24
-    r = r + halo * 0.70
-    g = g + halo * 0.82
-    b = b + halo * 1.00
 
+def _gen_foliage_pbr(grid: int = PIXEL_GRID, seed: int = 581) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Lush sunlit Studio Ghibli 16-bit emerald & spring-lime foliage pixel texture!"""
+    pal = [
+        _hex_rgb("#28522E"),  # 0: deep forest leaf shade
+        _hex_rgb("#3F783C"),  # 1: rich Ghibli leaf green
+        _hex_rgb("#5D9E49"),  # 2: vibrant sunlit emerald
+        _hex_rgb("#82BC58"),  # 3: bright spring-lime highlight
+        _hex_rgb("#AED46C"),  # 4: crisp sunlit leaf tip
+    ]
+    n = _fbm(grid, [(4, 0.45), (10, 0.35), (20, 0.20)], seed)
+    yy, xx = np.mgrid[0:grid, 0:grid]
+    vein = np.sin((xx * 0.35 + yy * 0.25)) * 0.14
+    col_grid = _bayer_quantize(np.clip(0.54 + (n - 0.5) * 0.65 + vein, 0.02, 0.98), pal, dither=0.42)
+    height_grid = np.clip(0.45 + n * 0.38 + vein * 0.4, 0.15, 0.90)
+    rough_grid = np.full((grid, grid), 0.56, dtype=np.float32)
+    return _upscale_nearest(col_grid), _pixel_height_to_normal(height_grid, strength=1.8), _pack_orm_pixel(rough_grid, metallic=0.0)
+
+
+def _gen_kakejiku_rgb(grid: int = PIXEL_GRID) -> np.ndarray:
+    """Handcrafted 16-bit pixel-art Japanese Kakejiku sumi-e mountain, pine & coral-sun hanging scroll!"""
+    img = np.zeros((grid, grid, 3), dtype=np.float32)
+    yy, xx = np.mgrid[0:grid, 0:grid]
+
+    # 1. Warm gold-sage Kyoto brocade silk mount with delicate pixel diamond pattern
+    silk_a = _hex_rgb("#CBB98D")
+    silk_b = _hex_rgb("#B6A377")
+    silk_dot = _hex_rgb("#DFD1AA")
+    img[:, :] = silk_a
+    img[(xx + yy) % 4 == 0] = silk_b
+    img[(xx % 8 == 0) & (yy % 8 == 0)] = silk_dot
+
+    # 2. Inner dark-wood trim border & aged cream washi painting canvas (x in [14..114], y in [18..110])
+    x0, x1, y0, y1 = 14, grid - 14, 18, grid - 18
+    img[y0 - 2 : y1 + 2, x0 - 2 : x1 + 2] = _hex_rgb("#5A4736")
+    img[y0 - 1 : y1 + 1, x0 - 1 : x1 + 1] = _hex_rgb("#9E8762")
+
+    # Warm Bayer-dithered sumi-e parchment sky inside scroll
+    yn = np.clip((yy.astype(np.float32) - y0) / max(1, y1 - y0), 0.0, 1.0)
+    paper_pal = ["#E2D2B4", "#EFE3CA", "#F7EED8"]
+    paper_bg = _bayer_quantize(0.25 + yn * 0.72, paper_pal, dither=0.40)
+    img[y0:y1, x0:x1] = paper_bg[y0:y1, x0:x1]
+
+    # 3. Glowing warm vermilion-coral morning sun disc (upper center-right)
+    sx, sy, sr = 76, 86, 10
+    sun_mask = ((xx - sx) ** 2 + (yy - sy) ** 2) <= sr * sr
+    sun_inner = ((xx - sx + 1) ** 2 + (yy - sy - 1) ** 2) <= (sr - 3) ** 2
+    img[sun_mask] = _hex_rgb("#DE5A3C")
+    img[sun_inner] = _hex_rgb("#F27C52")
+
+    # 4. Misty layered Kyoto sumi-e ink mountains (far -> mid -> near peak!)
+    xn = (xx.astype(np.float32) - x0) / max(1, x1 - x0)
+    m_far = y0 + 26 + 18 * np.exp(-((xn - 0.34) / 0.22) ** 2) + 14 * np.exp(-((xn - 0.78) / 0.24) ** 2)
+    m_mid = y0 + 18 + 24 * np.exp(-((xn - 0.56) / 0.20) ** 2) + 8 * np.sin(xn * 11.0) * 0.4
+    m_near = y0 + 10 + 16 * np.exp(-((xn - 0.22) / 0.18) ** 2) + 12 * np.exp(-((xn - 0.84) / 0.16) ** 2)
+
+    in_canvas = (xx >= x0) & (xx < x1) & (yy >= y0) & (yy < y1)
+    img[in_canvas & (yy < m_far)] = _hex_rgb("#969A96")
+    # Bayer valley mist band!
+    mist_band = in_canvas & (yy < m_far - 5) & (yy > m_mid) & (_bayer_tile(grid, grid) > 0.45)
+    img[mist_band] = _hex_rgb("#E2D6BE")
+    img[in_canvas & (yy < m_mid)] = _hex_rgb("#5B6368")
+    img[in_canvas & (yy < m_near)] = _hex_rgb("#2E343C")
+
+    # 5. Gnarled pixel sumi-e pine branch arching from left border + pixel pine needles
+    branch_pts = [(16, 94), (24, 92), (32, 88), (40, 86), (48, 82), (56, 83), (62, 80)]
+    for i in range(len(branch_pts) - 1):
+        ax, ay = branch_pts[i]
+        bx, by = branch_pts[i + 1]
+        for t in np.linspace(0.0, 1.0, 12):
+            px, py = int(round(ax + (bx - ax) * t)), int(round(ay + (by - ay) * t))
+            img[py : py + 2, px : px + 2] = _hex_rgb("#2B2624")
+    for cx, cy in [(30, 92), (44, 88), (58, 84)]:
+        for dy in range(-4, 5):
+            for dx in range(-7, 8):
+                if (dx / 7.0) ** 2 + (dy / 3.8) ** 2 <= 1.0 and ((dx + dy) % 2 == 0 or abs(dy) <= 1):
+                    img[cy + dy, cx + dx] = _hex_rgb("#35523D") if dy >= 0 else _hex_rgb("#22382B")
+
+    # 6. Delicate vertical sumi calligraphy strokes + crisp vermilion pixel hanko seal!
+    ink = _hex_rgb("#242428")
+    for cx_c, y_top, y_bot in [(98, 96, 82), (98, 76, 66), (92, 94, 78)]:
+        img[y_bot:y_top, cx_c : cx_c + 2] = ink
+        img[y_bot + 3, cx_c - 1 : cx_c + 3] = ink
+    img[24:31, 93:100] = _hex_rgb("#D63C2B")
+    img[26:29, 95:98] = _hex_rgb("#F2E5C8")
+
+    return _upscale_nearest(img)
+
+
+def _gen_night_sky_rgb(grid: int = PIXEL_GRID, seed: int = 901) -> np.ndarray:
+    """Crisp 16-bit pixel-art Kyoto starry midnight sky with Bayer gradient, lunar halo & mountain silhouette!"""
+    pal = [
+        _hex_rgb("#0E183A"),  # 0: deep zenith midnight indigo
+        _hex_rgb("#162859"),  # 1: rich starry indigo
+        _hex_rgb("#233D7C"),  # 2: luminous cobalt twilight
+        _hex_rgb("#34559E"),  # 3: horizon moonlit indigo-blue
+        _hex_rgb("#5275BC"),  # 4: soft silver-blue lunar halo
+    ]
+    yy, xx = np.mgrid[0:grid, 0:grid]
+    y = yy.astype(np.float32) / grid
+    x = xx.astype(np.float32) / grid
+
+    # Bayer-dithered sky gradient + concentric lunar halo behind moon (around x=0.58, y=0.64)
+    dist_moon = np.sqrt((x - 0.58) ** 2 + (y - 0.64) ** 2)
+    halo = np.exp(-((dist_moon / 0.24) ** 2)) * 0.56
+    mist = _fbm(grid, [(4, 0.6), (9, 0.4)], seed)
+    field = np.clip((1.0 - y) * 0.68 + halo + (mist - 0.5) * 0.14, 0.0, 0.98)
+    img = _bayer_quantize(field, pal, dither=0.44)
+
+    # Crisp 1-px & 4-point '+' sparkle pixel stars!
     rng = np.random.default_rng(seed + 13)
-    for _ in range(110):
-        sx = rng.uniform(0.06, 0.94)
-        sy = rng.uniform(0.28, 0.94)
-        rad = rng.uniform(0.0025, 0.0062)
-        bright = rng.uniform(0.55, 0.98)
-        glow = np.exp(-((x - sx) ** 2 + (y - sy) ** 2) / (rad * rad)) * bright
-        r = np.maximum(r, np.minimum(1.0, r + glow * 0.92))
-        g = np.maximum(g, np.minimum(1.0, g + glow * 0.96))
-        b = np.maximum(b, np.minimum(1.0, b + glow * 1.00))
+    star_gold = _hex_rgb("#FFF6CE")
+    star_blue = _hex_rgb("#CFE4FF")
+    star_dim = _hex_rgb("#88AEE8")
+    for i in range(72):
+        sx = int(rng.integers(4, grid - 4))
+        sy = int(rng.integers(int(grid * 0.26), grid - 4))
+        if i < 14:
+            # 4-point pixel sparkle star!
+            img[sy, sx] = star_gold
+            for dy, dx in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+                img[sy + dy, sx + dx] = star_blue
+            if i < 5:
+                for dy, dx in [(-2, 0), (2, 0), (0, -2), (0, 2)]:
+                    img[sy + dy, sx + dx] = star_dim
+        else:
+            img[sy, sx] = star_gold if (i % 3 == 0) else (star_blue if (i % 3 == 1) else star_dim)
 
-    hill1 = 0.22 + 0.055 * np.sin(x * 5.2 + 0.7) + 0.025 * np.cos(x * 11.0)
-    hill2 = 0.14 + 0.040 * np.sin(x * 7.5 + 2.1)
-    r = np.where(y < hill1, 0.032, r)
-    g = np.where(y < hill1, 0.070, g)
-    b = np.where(y < hill1, 0.125, b)
-    r = np.where(y < hill2, 0.018, r)
-    g = np.where(y < hill2, 0.044, g)
-    b = np.where(y < hill2, 0.080, b)
-    return np.clip(np.stack([r, g, b], axis=-1), 0.0, 1.0)
-
-
-def _gen_dusk_sky_rgb(size: int = TEX_SIZE, seed: int = 951) -> np.ndarray:
-    """Moody Stray-style golden-dusk to twilight indigo Japanese sky with soft amber clouds."""
-    y = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[:, None]
-    # Rich amber-peach horizon blending cleanly into slate-indigo dusk zenith
-    r = 0.11 + (1.0 - y) ** 1.5 * 0.68
-    g = 0.16 + (1.0 - y) ** 1.3 * 0.44
-    b = 0.30 + (1.0 - y) * 0.22
-
-    c_noise = _fbm(size, [(3, 0.55), (8, 0.30), (18, 0.15)], seed)
-    cloud = np.clip((c_noise - 0.48) / 0.18, 0.0, 1.0) * 0.65
-    cr = 0.92 - y * 0.48
-    cg = 0.66 - y * 0.36
-    cb = 0.48 - y * 0.14
-    r = r * (1.0 - cloud) + cr * cloud
-    g = g * (1.0 - cloud) + cg * cloud
-    b = b * (1.0 - cloud) + cb * cloud
-    return np.clip(np.stack([r, g, b], axis=-1), 0.0, 1.0)
+    # Crisp layered pixel-art Kyoto distant mountain silhouettes at bottom
+    hill1 = (0.23 + 0.06 * np.sin(x * 5.2 + 0.7) + 0.025 * np.cos(x * 11.0)) * grid
+    hill2 = (0.14 + 0.04 * np.sin(x * 7.5 + 2.1)) * grid
+    img[yy < hill1] = _hex_rgb("#142447")
+    img[yy < hill2] = _hex_rgb("#0B152D")
+    return _upscale_nearest(img)
 
 
-def _gen_props_atlas_rgb(size: int = 128) -> np.ndarray:
-    """Compact 4x4 moody curated prop swatch atlas (1 draw call for books, scrolls, ceramics, koi!).
+def _gen_sunset_sky_rgb(grid: int = PIXEL_GRID, seed: int = 951) -> np.ndarray:
+    """Dreamy Studio Ghibli 16-bit sunset-rose, warm coral & twilight-lavender pixel sky with puffy clouds!"""
+    sky_pal = [
+        _hex_rgb("#353973"),  # 0: rich twilight indigo zenith
+        _hex_rgb("#5D5094"),  # 1: dreamy dusk violet
+        _hex_rgb("#9E5E96"),  # 2: deep twilight rose-lavender
+        _hex_rgb("#DA748B"),  # 3: warm sunset rose
+        _hex_rgb("#F49D7E"),  # 4: glowing coral apricot
+        _hex_rgb("#FFD494"),  # 5: warm golden horizon
+    ]
+    yy, xx = np.mgrid[0:grid, 0:grid]
+    y = yy.astype(np.float32) / grid
+    x = xx.astype(np.float32) / grid
+
+    # Note: Garden backdrop spans Z=2.1..6.2 and camera mainly sees lower-middle Z=2.4..3.8 (y in [0.08..0.45])!
+    # Compress the sunset transition cleanly into y in [0.0..0.55] so rose, lavender & violet ALL shine in-frame!
+    field = np.clip(1.0 - (y / 0.58) ** 0.92, 0.0, 1.0)
+    img = _bayer_quantize(field, sky_pal, dither=0.46)
+
+    # Hand-sculpted puffy pixel-art Ghibli sunset clouds sitting cleanly in the mid-sky band!
+    c_noise = _fbm(grid, [(3, 0.55), (7, 0.30), (14, 0.15)], seed)
+    cloud_shape = c_noise - np.abs(y - 0.26) * 1.15 + 0.05 * np.sin(x * 6.283)
+    bayer = _bayer_tile(grid, grid)
+    c_top = _hex_rgb("#8C629E")
+    c_mid = _hex_rgb("#EE9A98")
+    c_bot = _hex_rgb("#FFE1B0")
+
+    in_cloud = (cloud_shape + (bayer - 0.5) * 0.06) > 0.45
+    c_light = np.roll(cloud_shape, -3, axis=0) - cloud_shape
+    img = np.where(in_cloud[:, :, None], c_mid, img)
+    img = np.where((in_cloud & (c_light > 0.015))[:, :, None], c_bot, img)
+    img = np.where((in_cloud & (c_light < -0.025))[:, :, None], c_top, img)
+
+    # Delicate twinkling twilight pixel stars in the upper violet sky!
+    rng = np.random.default_rng(seed + 41)
+    for _ in range(36):
+        sx = int(rng.integers(4, grid - 4))
+        sy = int(rng.integers(int(grid * 0.32), grid - 4))
+        if not in_cloud[sy, sx]:
+            img[sy, sx] = _hex_rgb("#FFF4D4")
+    return _upscale_nearest(img)
+
+
+def _gen_day_sky_rgb(grid: int = PIXEL_GRID, seed: int = 977) -> np.ndarray:
+    """Bright joyful Studio Ghibli 16-bit sky-blue & sunset-peach pixel sky with puffy cream clouds!"""
+    sky_pal = [
+        _hex_rgb("#2E6FB8"),  # 0: deep Ghibli azure zenith
+        _hex_rgb("#4C93D6"),  # 1: bright afternoon sky blue
+        _hex_rgb("#7CC0EC"),  # 2: luminous clear sky blue
+        _hex_rgb("#C9E2EE"),  # 3: soft horizon sky
+        _hex_rgb("#FFCAA0"),  # 4: warm golden-peach horizon
+    ]
+    yy, xx = np.mgrid[0:grid, 0:grid]
+    y = yy.astype(np.float32) / grid
+    field = np.clip((1.0 - y) ** 1.45, 0.0, 1.0)
+    img = _bayer_quantize(field, sky_pal, dither=0.44)
+
+    # Crisp discrete puffy Ghibli cumulus clouds leaving plenty of vibrant blue sky visible!
+    c_noise = _fbm(grid, [(3, 0.56), (7, 0.30), (14, 0.14)], seed)
+    cloud_shape = c_noise - np.abs(y - 0.48) * 0.55
+    bayer = _bayer_tile(grid, grid)
+    in_cloud = (cloud_shape + (bayer - 0.5) * 0.05) > 0.50
+    c_shade = np.roll(cloud_shape, 3, axis=0) - cloud_shape
+    img = np.where(in_cloud[:, :, None], _hex_rgb("#FFF9EE"), img)
+    img = np.where((in_cloud & (c_shade < -0.020))[:, :, None], _hex_rgb("#F7D4BC"), img)
+    return _upscale_nearest(img)
+
+
+def _gen_props_atlas_rgb(grid: int = PIXEL_GRID) -> np.ndarray:
+    """Crisp 16-bit 4x4 pixel-art prop swatch atlas (32x32 native art-pixels per cell -> 512x512!).
 
     Grid indices (col 0..3 left-to-right, row 0..3 bottom-to-top):
-      row 0: 0=oxblood leather, 1=deep indigo cloth, 2=moss linen, 3=aged ochre leather
-      row 1: 4=aged parchment/scroll, 5=charcoal slate ceramic, 6=celadon glaze, 7=smoked terracotta
-      row 2: 8=sumi ink mount silk, 9=sumi ink charcoal, 10=vermilion hanko/torii, 11=dark espresso leather
-      row 3: 12=koi deep orange, 13=koi ivory pearl, 14=koi warm gold, 15=muted plum cloth
+      row 0 (Books):    0=crimson leather, 1=cobalt cloth, 2=forest sage, 3=golden ochre
+      row 1 (Ceramics): 4=warm parchment/cream, 5=charcoal stoneware, 6=matcha celadon, 7=warm terracotta
+      row 2 (Accents):  8=warm silk mount, 9=sumi charcoal ink, 10=vibrant vermilion torii, 11=cocoa leather
+      row 3 (Koi/Plum): 12=koi vibrant orange, 13=koi pearl ivory, 14=koi bright gold, 15=berry plum book
     """
-    palette = [
-        # Row 0
-        (0.42, 0.14, 0.13), (0.14, 0.21, 0.34), (0.19, 0.31, 0.21), (0.58, 0.41, 0.18),
-        # Row 1
-        (0.76, 0.70, 0.56), (0.20, 0.22, 0.24), (0.32, 0.44, 0.38), (0.54, 0.25, 0.17),
-        # Row 2
-        (0.68, 0.62, 0.49), (0.15, 0.16, 0.18), (0.58, 0.19, 0.12), (0.24, 0.17, 0.13),
-        # Row 3
-        (0.84, 0.29, 0.10), (0.88, 0.85, 0.78), (0.82, 0.58, 0.16), (0.36, 0.17, 0.25),
+    cell_palettes = [
+        # Row 0: Books (3-color ramps + gold/cream spine band!)
+        (["#782422", "#A83834", "#CA5449"], "#F2CF78", "book"),
+        (["#223862", "#36568E", "#5276B4"], "#F2DFB4", "book"),
+        (["#285034", "#3F784D", "#5E9B66"], "#F2DFB4", "book"),
+        (["#92611E", "#C88E34", "#E6B254"], "#FFF0C8", "book"),
+        # Row 1: Ceramics & Parchment
+        (["#CBB792", "#E6D7B8", "#F7EED8"], "#FFF9EC", "ceramic"),
+        (["#30373F", "#48515B", "#66717D"], "#94A0AC", "ceramic"),
+        (["#477A5C", "#68A57E", "#8EC59E"], "#CBEAD2", "ceramic"),
+        (["#92432A", "#C86542", "#E48662"], "#F6B494", "ceramic"),
+        # Row 2: Silk, Ink, Vermilion Torii, Cocoa Book
+        (["#BCA87E", "#DDD0AA", "#F0E4C4"], "#FFF6DF", "ceramic"),
+        (["#17191F", "#262A32", "#3B404C"], "#585E6C", "ceramic"),
+        (["#9E2816", "#D9432B", "#F26242"], "#FF8A65", "wood"),
+        (["#4A2E22", "#6E4836", "#8E614B"], "#E8C882", "book"),
+        # Row 3: Sparkling Pixel Koi & Berry Plum Book
+        (["#D44214", "#FF6B28", "#FF9B52"], "#FFF5E4", "koi_orange"),
+        (["#DDD0B6", "#F7EFE0", "#FFFFFF"], "#FF6328", "koi_pearl"),
+        (["#C47E12", "#F2B226", "#FFD75E"], "#FFF5C0", "koi_gold"),
+        (["#5C2A3E", "#8A435F", "#AC5D7C"], "#F2D4A0", "book"),
     ]
-    img = np.zeros((size, size, 3), dtype=np.float32)
-    cell = size // 4
-    noise = _fbm(size, [(8, 0.6), (24, 0.4)], 777)
-    for idx, (cr, cg, cb) in enumerate(palette):
+    img = np.zeros((grid, grid, 3), dtype=np.float32)
+    cell = grid // 4  # 32 art-pixels per cell!
+    noise = _fbm(grid, [(8, 0.6), (20, 0.4)], 777)
+    for idx, (ramp, accent_hex, kind) in enumerate(cell_palettes):
         row = idx // 4
         col = idx % 4
         y0, y1 = row * cell, (row + 1) * cell
         x0, x1 = col * cell, (col + 1) * cell
-        n = (noise[y0:y1, x0:x1] - 0.5) * 0.08
-        img[y0:y1, x0:x1, 0] = np.clip(cr + n, 0.0, 1.0)
-        img[y0:y1, x0:x1, 1] = np.clip(cg + n, 0.0, 1.0)
-        img[y0:y1, x0:x1, 2] = np.clip(cb + n, 0.0, 1.0)
-    return img
+        n = noise[y0:y1, x0:x1]
+        cy, cx = np.mgrid[0:cell, 0:cell]
+        accent = _hex_rgb(accent_hex)
+
+        if kind == "book":
+            # Subtle vertical book-spine rounding + crisp horizontal gold/cream pixel bands!
+            curve = np.sin(((cx + 0.5) / cell) * math.pi)
+            tile = _bayer_quantize(np.clip(0.22 + curve * 0.62 + (n - 0.5) * 0.22, 0.0, 1.0), ramp, dither=0.35)
+            for by in (7, 8, cell - 9, cell - 8):
+                tile[by, 2 : cell - 2] = accent
+            tile[0:2, :] = _hex_rgb(ramp[0])
+            tile[cell - 2 : cell, :] = _hex_rgb(ramp[0])
+        elif kind == "wood":
+            # Vibrant Japanese lacquered vermilion torii wood grain!
+            grain_h = 0.5 + 0.3 * np.sin(cy * 0.9 + n * 4.0)
+            tile = _bayer_quantize(np.clip(grain_h, 0.0, 1.0), ramp, dither=0.36)
+            tile[cy % 8 == 0] = _hex_rgb(ramp[0])
+            tile[cy % 8 == 1] = accent
+        elif kind.startswith("koi"):
+            # Crisp pixel koi scales + iconic kohaku blotches!
+            scale_pat = ((cx + (cy % 4)) % 4 == 0).astype(np.float32) * 0.25
+            tile = _bayer_quantize(np.clip(0.55 + (n - 0.5) * 0.45 + scale_pat, 0.0, 1.0), ramp, dither=0.30)
+            if kind in ("koi_orange", "koi_pearl"):
+                spot = (((cx - 12) ** 2 + (cy - 14) ** 2) < 34) | (((cx - 22) ** 2 + (cy - 22) ** 2) < 22)
+                tile[spot] = accent
+        else:
+            # Hand-thrown glazed ceramic with subtle vertical sheen + kiln speckles!
+            sheen = np.exp(-(((cx - 10) / 7.0) ** 2)) * 0.35
+            tile = _bayer_quantize(np.clip(0.45 + (n - 0.5) * 0.35 + sheen, 0.0, 1.0), ramp, dither=0.38)
+            tile[(cx == 9) & (cy >= 8) & (cy <= 22) & (cy % 2 == 0)] = accent
+
+        img[y0:y1, x0:x1] = tile
+    return _upscale_nearest(img)
 
 
 def _pack_png_image(
@@ -694,7 +1147,7 @@ def _pack_png_image(
     rgb: np.ndarray,
     tmp_dir: Path,
     colorspace: str = "sRGB",
-    quant_step: int = 3,
+    quant_step: int = 1,
 ) -> bpy.types.Image:
     """Save compact 8-bit PNG and pack directly inside Blender for glTF embedding."""
     png_path = tmp_dir / f"{name}.png"
@@ -707,7 +1160,7 @@ def _pack_png_image(
 
 
 # ---------------------------------------------------------------------------
-# True-PBR Material Library (Shared Packed 512x512 PNG Maps -> Compact GLBs!)
+# HD-2D Pixel-Art PBR Material Library (100% 'Closest' -> glTF magFilter=9728 NEAREST!)
 # ---------------------------------------------------------------------------
 class MaterialLibrary:
     def __init__(self, tmp_dir: Path):
@@ -720,9 +1173,9 @@ class MaterialLibrary:
         self,
         key: str,
         generator,
-        col_q: int = 4,
-        nrm_q: int = 4,
-        orm_q: int = 4,
+        col_q: int = 1,
+        nrm_q: int = 1,
+        orm_q: int = 1,
     ) -> tuple[bpy.types.Image, bpy.types.Image, bpy.types.Image]:
         if key not in self._pbr_sets:
             col, nrm, orm = generator()
@@ -737,7 +1190,7 @@ class MaterialLibrary:
         key: str,
         generator,
         colorspace: str = "sRGB",
-        quant_step: int = 3,
+        quant_step: int = 1,
     ) -> bpy.types.Image:
         if key not in self._imgs:
             self._imgs[key] = _pack_png_image(key, generator(), self.tmp_dir, colorspace=colorspace, quant_step=quant_step)
@@ -749,15 +1202,15 @@ class MaterialLibrary:
         set_key: str,
         generator,
         tint: tuple[float, float, float] | None = None,
-        normal_strength: float = 0.90,
+        normal_strength: float = 0.88,
         emission_srgb: tuple[float, float, float] | None = None,
         emission_strength: float = 0.0,
         use_tex_emission: bool = False,
         backface_cull: bool = False,
         alpha: float = 1.0,
-        col_q: int = 4,
-        nrm_q: int = 4,
-        orm_q: int = 4,
+        col_q: int = 1,
+        nrm_q: int = 1,
+        orm_q: int = 1,
     ) -> bpy.types.Material:
         if name in self._mats:
             return self._mats[name]
@@ -775,6 +1228,7 @@ class MaterialLibrary:
 
         tex_col = nt.nodes.new("ShaderNodeTexImage")
         tex_col.image = i_col
+        tex_col.interpolation = "Closest"
 
         color_out = tex_col.outputs["Color"]
         if tint is not None:
@@ -787,18 +1241,20 @@ class MaterialLibrary:
             color_out = mix.outputs[2]
         nt.links.new(color_out, bsdf.inputs["Base Color"])
 
-        # Tangent-space Normal Map
+        # Pixel-Stepped Tangent-Space Normal Map (NEAREST sampler!)
         tex_nrm = nt.nodes.new("ShaderNodeTexImage")
         tex_nrm.image = i_nrm
+        tex_nrm.interpolation = "Closest"
         nrm_node = nt.nodes.new("ShaderNodeNormalMap")
         nrm_node.space = "TANGENT"
         nrm_node.inputs["Strength"].default_value = normal_strength
         nt.links.new(tex_nrm.outputs["Color"], nrm_node.inputs["Color"])
         nt.links.new(nrm_node.outputs["Normal"], bsdf.inputs["Normal"])
 
-        # Packed ORM (G=Roughness, B=Metallic)
+        # Packed Pixel ORM (G=Roughness, B=Metallic, NEAREST sampler!)
         tex_orm = nt.nodes.new("ShaderNodeTexImage")
         tex_orm.image = i_orm
+        tex_orm.interpolation = "Closest"
         sep = nt.nodes.new("ShaderNodeSeparateColor")
         nt.links.new(tex_orm.outputs["Color"], sep.inputs["Color"])
         nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
@@ -851,8 +1307,8 @@ class MaterialLibrary:
         img_key: str,
         generator,
         emission_strength: float = 0.85,
-        roughness: float = 1.0,
-        quant_step: int = 3,
+        roughness: float = 0.90,
+        quant_step: int = 1,
     ) -> bpy.types.Material:
         if name in self._mats:
             return self._mats[name]
@@ -864,6 +1320,7 @@ class MaterialLibrary:
         bsdf.inputs["Roughness"].default_value = roughness
         tex = nt.nodes.new("ShaderNodeTexImage")
         tex.image = self._get_single_image(img_key, generator, quant_step=quant_step)
+        tex.interpolation = "Closest"
         nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
         if emission_strength > 0.0:
             nt.links.new(tex.outputs["Color"], bsdf.inputs["Emission Color"])
@@ -871,14 +1328,14 @@ class MaterialLibrary:
         self._mats[name] = mat
         return mat
 
-    # --- Curated Stray-Photorealistic Architectural PBR Presets ---
+    # --- Curated HD-2D Studio Ghibli Kyoto Architectural Pixel-PBR Presets ---
     def floor_planks(
         self,
         name: str = "mat_cedar_floor",
-        tint: tuple[float, float, float] = (0.78, 0.62, 0.48),
-        rough_min: float = 0.36,
-        rough_max: float = 0.56,
-        normal_strength: float = 0.90,
+        tint: tuple[float, float, float] | None = None,
+        rough_min: float = 0.44,
+        rough_max: float = 0.64,
+        normal_strength: float = 0.92,
     ) -> bpy.types.Material:
         return self.pbr(
             name,
@@ -886,65 +1343,69 @@ class MaterialLibrary:
             lambda: _gen_wood_planks_pbr(seed=201, planks=4, rough_min=rough_min, rough_max=rough_max),
             tint=tint,
             normal_strength=normal_strength,
-            col_q=3, nrm_q=3, orm_q=4,
         )
 
     def timber(
         self,
         name: str = "mat_cedar_dark",
-        tint: tuple[float, float, float] = (0.48, 0.36, 0.28),
-        normal_strength: float = 0.85,
+        tint: tuple[float, float, float] | None = (0.76, 0.66, 0.58),
+        normal_strength: float = 0.84,
         backface_cull: bool = False,
     ) -> bpy.types.Material:
-        # Shares the SAME packed wood plank/timber textures cleanly across beams/trim/ceiling!
+        # Clean continuous architectural timber (zero floorboard butt-joints across beams/posts!)
         return self.pbr(
             name,
-            "pbr_wood_planks",
-            lambda: _gen_wood_planks_pbr(seed=201, planks=4, rough_min=0.38, rough_max=0.58),
+            "pbr_wood_timber",
+            lambda: _gen_wood_timber_pbr(seed=233, rough_min=0.58, rough_max=0.78),
             tint=tint,
             normal_strength=normal_strength,
             backface_cull=backface_cull,
-            col_q=3, nrm_q=3, orm_q=4,
         )
 
     def ceiling_wood(
         self,
         name: str = "mat_ceiling_cedar",
-        tint: tuple[float, float, float] = (0.36, 0.27, 0.21),
+        tint: tuple[float, float, float] = (0.72, 0.62, 0.54),
     ) -> bpy.types.Material:
-        """Single-sided downward-facing timber ceiling (`use_backface_culling = True`)."""
-        return self.timber(name=name, tint=tint, normal_strength=0.90, backface_cull=True)
+        """Single-sided downward-facing pixel timber ceiling (`use_backface_culling = True`)."""
+        return self.timber(name=name, tint=tint, normal_strength=0.84, backface_cull=True)
 
     def tatami(self) -> bpy.types.Material:
         return self.pbr(
             "mat_tatami",
             "pbr_tatami",
             lambda: _gen_tatami_pbr(seed=101),
-            normal_strength=0.95,
-            col_q=5, nrm_q=5, orm_q=5,
+            normal_strength=0.92,
+        )
+
+    def heri(self, name: str = "mat_heri_indigo", style: str = "indigo") -> bpy.types.Material:
+        return self.pbr(
+            name,
+            f"pbr_heri_{style}",
+            lambda: _gen_heri_pbr(style=style),
+            normal_strength=0.65,
         )
 
     def plaster(
         self,
         name: str = "mat_plaster_wall",
-        base_rgb: tuple[float, float, float] = (0.72, 0.67, 0.58),
+        palette_hex: list[str] | None = None,
         tint: tuple[float, float, float] | None = None,
         seed: int = 301,
     ) -> bpy.types.Material:
         return self.pbr(
             name,
             f"pbr_plaster_{seed}",
-            lambda: _gen_plaster_pbr(base_rgb=base_rgb, seed=seed, vertical_grime=True),
+            lambda: _gen_plaster_pbr(palette_hex=palette_hex, seed=seed, vertical_patina=True),
             tint=tint,
-            normal_strength=0.85,
-            col_q=5, nrm_q=5, orm_q=5,
+            normal_strength=0.72,
         )
 
     def wet_slate(
         self,
         name: str = "mat_wet_slate",
         tint: tuple[float, float, float] | None = None,
-        moss_amount: float = 0.26,
+        moss_amount: float = 0.34,
         tiles: int = 3,
     ) -> bpy.types.Material:
         return self.pbr(
@@ -952,8 +1413,7 @@ class MaterialLibrary:
             f"pbr_slate_{tiles}_{int(moss_amount * 100)}",
             lambda: _gen_wet_slate_pbr(seed=611, tiles=tiles, moss_amount=moss_amount),
             tint=tint,
-            normal_strength=1.05,
-            col_q=5, nrm_q=5, orm_q=5,
+            normal_strength=0.98,
         )
 
     def kitchen_tile(self) -> bpy.types.Material:
@@ -961,25 +1421,23 @@ class MaterialLibrary:
             "mat_kitchen_tile",
             "pbr_kitchen_tile",
             lambda: _gen_kitchen_tile_pbr(seed=641),
-            normal_strength=1.05,
-            col_q=5, nrm_q=5, orm_q=5,
+            normal_strength=0.96,
         )
 
     def shoji_washi(
         self,
         name: str = "mat_shoji_washi",
-        tint: tuple[float, float, float] = (1.0, 0.94, 0.84),
-        emission: float = 0.28,
+        tint: tuple[float, float, float] | None = None,
+        emission: float = 0.46,
     ) -> bpy.types.Material:
         return self.pbr(
             name,
             "pbr_shoji_washi",
             lambda: _gen_washi_pbr(seed=501),
             tint=tint,
-            normal_strength=0.55,
+            normal_strength=0.45,
             emission_strength=emission,
             use_tex_emission=True,
-            col_q=4, nrm_q=5, orm_q=5,
         )
 
     def bamboo_fence(self) -> bpy.types.Material:
@@ -987,8 +1445,7 @@ class MaterialLibrary:
             "mat_bamboo_fence",
             "pbr_bamboo_fence",
             lambda: _gen_bamboo_fence_pbr(seed=701),
-            normal_strength=1.10,
-            col_q=5, nrm_q=5, orm_q=5,
+            normal_strength=1.05,
         )
 
     def pond_water(self) -> bpy.types.Material:
@@ -996,9 +1453,10 @@ class MaterialLibrary:
             "mat_pond_water",
             "pbr_pond_water",
             lambda: _gen_pond_water_pbr(seed=841),
-            normal_strength=0.55,
-            alpha=0.76,
-            col_q=5, nrm_q=5, orm_q=5,
+            normal_strength=0.68,
+            emission_strength=0.18,
+            use_tex_emission=True,
+            alpha=0.70,
         )
 
     def noren(self) -> bpy.types.Material:
@@ -1006,11 +1464,42 @@ class MaterialLibrary:
             "mat_noren_indigo",
             "pbr_noren",
             lambda: _gen_noren_pbr(seed=401),
-            normal_strength=0.65,
-            col_q=5, nrm_q=5, orm_q=5,
+            normal_strength=0.58,
         )
 
-    def props_atlas(self, roughness: float = 0.62, name: str = "mat_props_atlas") -> bpy.types.Material:
+    def sakura_petal(self) -> bpy.types.Material:
+        return self.pbr(
+            "mat_sakura_petal",
+            "pbr_sakura_petal",
+            lambda: _gen_sakura_petal_pbr(seed=551),
+            normal_strength=0.45,
+            emission_strength=0.18,
+            use_tex_emission=True,
+        )
+
+    def foliage(
+        self,
+        name: str = "mat_foliage_dark",
+        tint: tuple[float, float, float] | None = None,
+    ) -> bpy.types.Material:
+        return self.pbr(
+            name,
+            "pbr_foliage",
+            lambda: _gen_foliage_pbr(seed=581),
+            tint=tint,
+            normal_strength=0.55,
+        )
+
+    def kakejiku(self) -> bpy.types.Material:
+        return self.unlit_tex(
+            "mat_kakejiku_scroll",
+            "tex_kakejiku_scroll",
+            _gen_kakejiku_rgb,
+            emission_strength=0.10,
+            roughness=0.82,
+        )
+
+    def props_atlas(self, roughness: float = 0.56, name: str = "mat_props_atlas") -> bpy.types.Material:
         if name in self._mats:
             return self._mats[name]
         mat = bpy.data.materials.new(name=name)
@@ -1020,16 +1509,20 @@ class MaterialLibrary:
         bsdf = nt.nodes.get("Principled BSDF")
         bsdf.inputs["Roughness"].default_value = roughness
         tex = nt.nodes.new("ShaderNodeTexImage")
-        tex.image = self._get_single_image("tex_props_atlas", _gen_props_atlas_rgb, quant_step=2)
+        tex.image = self._get_single_image("tex_props_atlas", _gen_props_atlas_rgb)
+        tex.interpolation = "Closest"
         nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
         self._mats[name] = mat
         return mat
 
-    def dusk_sky(self, emission: float = 0.72) -> bpy.types.Material:
-        return self.unlit_tex("mat_dusk_sky", "tex_dusk_sky", _gen_dusk_sky_rgb, emission_strength=emission, quant_step=4)
+    def dusk_sky(self, emission: float = 0.92) -> bpy.types.Material:
+        return self.unlit_tex("mat_dusk_sky", "tex_sunset_sky", _gen_sunset_sky_rgb, emission_strength=emission)
 
-    def night_sky(self, emission: float = 0.92) -> bpy.types.Material:
-        return self.unlit_tex("mat_night_sky", "tex_night_sky", _gen_night_sky_rgb, emission_strength=emission, quant_step=4)
+    def day_sky(self, emission: float = 0.95) -> bpy.types.Material:
+        return self.unlit_tex("mat_day_sky", "tex_day_sky", _gen_day_sky_rgb, emission_strength=emission)
+
+    def night_sky(self, emission: float = 0.98) -> bpy.types.Material:
+        return self.unlit_tex("mat_night_sky", "tex_night_sky", _gen_night_sky_rgb, emission_strength=emission)
 
 
 # ---------------------------------------------------------------------------
@@ -1572,11 +2065,10 @@ def build_realistic_sakura_tree(
     blossom_radius: float = 0.055,
     bark_mat: bpy.types.Material | None = None,
 ) -> None:
-    """Gnarled dark-bark cherry tree with smooth curving weeping boughs + crisp 5-petal blossoms & leaves!"""
-    m_bark = bark_mat if bark_mat is not None else mats.timber(name="mat_cherry_bark", tint=(0.20, 0.14, 0.12), normal_strength=1.15)
-    # Realistic pale sakura blush (NOT bubblegum cotton candy!) + dark bronze-olive spring cherry leaves
-    m_petal = mats.solid("mat_sakura_petal", (0.93, 0.79, 0.83), roughness=0.64)
-    m_leaf = mats.solid("mat_foliage_dark", (0.17, 0.28, 0.14), roughness=0.54)
+    """Gnarled cherry tree with smooth curving weeping boughs + crisp 16-bit pixel sakura petals & leaves!"""
+    m_bark = bark_mat if bark_mat is not None else mats.timber(name="mat_cherry_bark", tint=(0.48, 0.34, 0.28), normal_strength=1.05)
+    m_petal = mats.sakura_petal()
+    m_leaf = mats.foliage("mat_foliage_dark")
 
     s_tpts, s_trads = _smooth_branch_polyline(trunk_pts, trunk_radii, subdivs=2)
     rb.tube(f"{prefix}_trunk", s_tpts, s_trads, m_bark, segments=8)
@@ -1921,23 +2413,28 @@ def build_pendant_washi_lamp(
 def build_room_living_room(mats: MaterialLibrary) -> RoomBuilder:
     rb = RoomBuilder("room_living_room")
 
-    # Curated <=15 materials -> <=15 draw calls!
-    m_floor = mats.floor_planks("mat_cedar_floor", tint=(0.72, 0.54, 0.39), rough_min=0.36, rough_max=0.54)
-    m_cedar = mats.timber("mat_cedar_dark", tint=(0.38, 0.27, 0.19), normal_strength=0.90)
-    m_ceil = mats.ceiling_wood("mat_ceiling_cedar", tint=(0.32, 0.23, 0.17))
-    m_plaster = mats.plaster("mat_plaster_wall", base_rgb=(0.68, 0.63, 0.54), seed=301)
-    m_courtyard_wall = m_plaster
-    m_heri = mats.solid("mat_heri_indigo", (0.09, 0.13, 0.20), roughness=0.84)
-    m_washi = mats.shoji_washi("mat_shoji_washi", tint=(1.0, 0.92, 0.80), emission=0.28)
-    m_noren = mats.noren()
-    m_slate = mats.wet_slate("mat_wet_slate", moss_amount=0.34, tiles=3)
-    m_bamboo = mats.bamboo_fence()
-    m_iron = mats.solid("mat_dark_iron", (0.12, 0.11, 0.11), roughness=0.40, metallic=0.84)
-    m_lamp_glow = mats.solid(
-        "mat_warm_lamp", (1.0, 0.88, 0.62), roughness=0.45,
-        emission_srgb=(1.0, 0.78, 0.40), emission_strength=2.8,
+    # Curated <=16 materials -> <=16 draw calls! Warm Studio Ghibli Kyoto HD-2D Palette!
+    m_floor = mats.floor_planks("mat_cedar_floor", tint=None, rough_min=0.44, rough_max=0.64)
+    m_cedar = mats.timber("mat_cedar_dark", tint=(0.76, 0.62, 0.52), normal_strength=0.86)
+    m_ceil = mats.ceiling_wood("mat_ceiling_cedar", tint=(0.74, 0.60, 0.50))
+    m_plaster = mats.plaster(
+        "mat_plaster_wall",
+        palette_hex=["#C8B692", "#D8C7A5", "#E2D3B2", "#EFE4CA", "#F9F1DE"],
+        seed=301,
     )
-    m_atlas = mats.props_atlas(roughness=0.68)
+    m_courtyard_wall = m_plaster
+    m_heri = mats.heri("mat_heri_indigo", style="indigo")
+    m_washi = mats.shoji_washi("mat_shoji_washi", tint=None, emission=0.48)
+    m_noren = mats.noren()
+    m_slate = mats.wet_slate("mat_wet_slate", moss_amount=0.22, tiles=3)
+    m_bamboo = mats.bamboo_fence()
+    m_iron = mats.solid("mat_dark_iron", (0.20, 0.19, 0.21), roughness=0.44, metallic=0.80)
+    m_lamp_glow = mats.solid(
+        "mat_warm_lamp", (1.0, 0.92, 0.70), roughness=0.42,
+        emission_srgb=(1.0, 0.84, 0.48), emission_strength=3.0,
+    )
+    m_kake = mats.kakejiku()
+    m_atlas = mats.props_atlas(roughness=0.56)
 
     # 1. Full-Bleed Z=0.0 Woven Tatami + Continuous Dark-Cedar Planks to Y=-4.20 (NO floating box!)
     build_tatami_with_extended_apron(rb, mats, m_floor, m_heri)
@@ -1978,22 +2475,8 @@ def build_room_living_room(mats: MaterialLibrary) -> RoomBuilder:
     vase_prof = [(0.0, 0.0), (0.055, 0.0), (0.088, 0.12), (0.072, 0.22), (0.036, 0.28), (0.044, 0.31), (0.032, 0.31), (0.0, 0.25)]
     rb.lathe("toko_vase", vase_prof, (-0.54, 1.98), 0.085, m_atlas, segments=14, atlas_cell=5)
 
-    # Authentic Kakejiku hanging scroll on right back bay (X in [1.14, 1.76])
-    rb.box("kake_silk", 1.16, 1.74, by0 - 0.018, by0 - 0.005, 0.88, 2.04, m_atlas, atlas_cell=8)
-    rb.box("kake_paper", 1.23, 1.67, by0 - 0.024, by0 - 0.015, 1.04, 1.88, m_atlas, atlas_cell=4)
-    # Refined sumi-e misty pine branch + distant slate peak + vertical calligraphy & vermilion hanko seal
-    bm_mtn = bmesh.new()
-    mtn_pts = [(1.25, 1.12), (1.30, 1.18), (1.36, 1.24), (1.42, 1.21), (1.48, 1.31), (1.55, 1.25), (1.60, 1.19), (1.65, 1.12)]
-    bm_mtn.faces.new([bm_mtn.verts.new((px, by0 - 0.027, pz)) for px, pz in mtn_pts])
-    rb._finalize_bm(bm_mtn, "kake_mtn_far", m_atlas, atlas_cell=5, recalc_normals=False)
-    rb.tube(
-        "kake_pine_bough",
-        [(1.24, by0 - 0.028, 1.66), (1.36, by0 - 0.028, 1.63), (1.49, by0 - 0.028, 1.56), (1.58, by0 - 0.028, 1.58)],
-        [0.008, 0.006, 0.005, 0.003], m_atlas, segments=5, atlas_cell=9,
-    )
-    for k_i, (kx, kz, kh) in enumerate([(1.56, 1.74, 0.09), (1.56, 1.62, 0.07), (1.60, 1.72, 0.11)]):
-        rb.box(f"kake_cal_{k_i}", kx - 0.008, kx + 0.008, by0 - 0.028, by0 - 0.024, kz - kh * 0.5, kz + kh * 0.5, m_atlas, atlas_cell=9)
-    rb.box("kake_seal", 1.57, 1.605, by0 - 0.029, by0 - 0.022, 1.08, 1.115, m_atlas, atlas_cell=10)
+    # Handcrafted 16-bit pixel-art Kakejiku sumi-e mountain & pine hanging scroll on right back bay!
+    rb.box("kake_canvas", 1.16, 1.74, by0 - 0.020, by0 - 0.005, 0.88, 2.04, m_kake, uv_mode="PLANAR_XZ")
     rb.cylinder("kake_rod_t", (1.45, by0 - 0.018, 2.05), 0.013, 0.013, 0.64, m_cedar, segments=8, rot_euler=(0.0, math.pi / 2, 0.0))
     rb.cylinder("kake_rod_b", (1.45, by0 - 0.018, 0.87), 0.017, 0.017, 0.66, m_cedar, segments=8, rot_euler=(0.0, math.pi / 2, 0.0))
 
@@ -2027,15 +2510,15 @@ def build_room_living_room(mats: MaterialLibrary) -> RoomBuilder:
     rb.box("court_wall_L", -4.50, -4.32, -3.40, 2.75, -0.10, 4.30, m_courtyard_wall, uv_mode="WALL_PATINA", uv_scale=0.45)
     rb.box("court_wall_B", -4.50, lx0, 2.58, 2.76, -0.10, 4.30, m_courtyard_wall, uv_mode="WALL_PATINA", uv_scale=0.45)
     rb.box("court_wall_F", -4.50, lx0, -3.55, -3.38, -0.10, 4.30, m_courtyard_wall, uv_mode="WALL_PATINA", uv_scale=0.45)
-    rb.box("court_bamboo_L", -4.30, -4.22, -3.20, 2.55, -0.04, 1.95, m_bamboo, uv_mode="PLANAR_YZ")
-    rb.box("court_bamboo_B", -4.30, lx0, 2.48, 2.56, -0.04, 1.95, m_bamboo, uv_mode="PLANAR_XZ")
+    rb.box("court_bamboo_L", -4.30, -4.22, -3.20, 2.55, -0.04, 1.95, m_bamboo, uv_mode="BOX", uv_scale=0.68)
+    rb.box("court_bamboo_B", -4.30, lx0, 2.48, 2.56, -0.04, 1.95, m_bamboo, uv_mode="BOX", uv_scale=0.68)
     rb.box("court_fence_capL", -4.33, -4.18, -3.20, 2.58, 1.94, 2.02, m_cedar, bevel=0.006)
     rb.box("court_fence_capB", -4.33, lx0, 2.44, 2.58, 1.94, 2.02, m_cedar, bevel=0.006)
     # Mossy boulders, stepping stones & glowing Kyoto Toro lantern positioned DEAD-CENTER along Play Camera shoji sightline!
     for idx, (sx, sy, rad) in enumerate([(-2.82, 0.85, 0.22), (-2.94, 0.25, 0.21), (-2.86, -0.45, 0.23)]):
         rb.cylinder(f"c_step_{idx}", (sx, sy, -0.015), rad, rad * 0.94, 0.045, m_slate, segments=9, smooth=False)
-    rb.rock("c_rock_1", (-3.65, 1.85, 0.16), (0.38, 0.34, 0.26), m_slate, subdivisions=2, deform_seed=71, smooth=True)
-    rb.rock("c_rock_2", (-3.35, 0.35, 0.11), (0.28, 0.32, 0.18), m_slate, subdivisions=2, deform_seed=83, smooth=True)
+    rb.rock("c_rock_1", (-3.65, 1.85, 0.16), (0.38, 0.34, 0.26), m_slate, subdivisions=2, deform_seed=71, smooth=False)
+    rb.rock("c_rock_2", (-3.35, 0.35, 0.11), (0.28, 0.32, 0.18), m_slate, subdivisions=2, deform_seed=83, smooth=False)
     build_stone_lantern(rb, m_slate, m_lamp_glow, cx=-3.12, cy=1.42, z_base=-0.032, scale=1.15)
 
     # Realistic weeping cherry boughs arching RIGHT into the open shoji courtyard view (ZERO marshmallow spheres!)
@@ -2120,24 +2603,28 @@ def build_room_living_room(mats: MaterialLibrary) -> RoomBuilder:
 def build_room_sakura_garden(mats: MaterialLibrary) -> RoomBuilder:
     rb = RoomBuilder("room_sakura_garden")
 
-    # Curated <=15 materials -> <=15 draw calls!
-    m_engawa = mats.floor_planks("mat_engawa_cedar", tint=(0.62, 0.45, 0.32), rough_min=0.28, rough_max=0.46)
-    m_yakisugi = mats.timber("mat_yakisugi", tint=(0.18, 0.15, 0.13), normal_strength=1.10)
-    m_cedar = mats.timber("mat_cedar_dark", tint=(0.36, 0.24, 0.17), normal_strength=0.90)
-    m_eaves = mats.ceiling_wood("mat_veranda_eaves", tint=(0.24, 0.17, 0.13))
-    m_plaster = mats.plaster("mat_exterior_stucco", base_rgb=(0.56, 0.52, 0.45), seed=307)
-    m_washi = mats.shoji_washi("mat_shoji_warm", tint=(1.0, 0.90, 0.74), emission=0.34)
+    # Curated <=16 materials -> <=16 draw calls! Warm Studio Ghibli Kyoto Sakura Garden HD-2D Palette!
+    m_engawa = mats.floor_planks("mat_engawa_cedar", tint=(1.0, 0.94, 0.88), rough_min=0.40, rough_max=0.60)
+    m_yakisugi = mats.timber("mat_yakisugi", tint=(0.56, 0.46, 0.40), normal_strength=0.95)
+    m_cedar = mats.timber("mat_cedar_dark", tint=(0.78, 0.64, 0.54), normal_strength=0.86)
+    m_eaves = mats.ceiling_wood("mat_veranda_eaves", tint=(0.68, 0.55, 0.46))
+    m_plaster = mats.plaster(
+        "mat_exterior_stucco",
+        palette_hex=["#B9A98D", "#CCC0A4", "#DDD1B6", "#ECE2C9", "#F7EEDC"],
+        seed=307,
+    )
+    m_washi = mats.shoji_washi("mat_shoji_warm", tint=(1.0, 0.96, 0.88), emission=0.52)
     m_tatami = mats.tatami()
-    m_heri = mats.solid("mat_heri_forest", (0.10, 0.18, 0.14), roughness=0.84)
-    m_slate = mats.wet_slate("mat_mossy_stone", moss_amount=0.42, tiles=0)
+    m_heri = mats.heri("mat_heri_forest", style="forest")
+    m_slate = mats.wet_slate("mat_mossy_stone", moss_amount=0.26, tiles=0)
     m_bamboo = mats.bamboo_fence()
     m_water = mats.pond_water()
-    m_dusk_sky = mats.dusk_sky(emission=0.68)
+    m_dusk_sky = mats.dusk_sky(emission=0.95)
     m_glow = mats.solid(
-        "mat_lantern_flame", (1.0, 0.86, 0.56), roughness=0.40,
-        emission_srgb=(1.0, 0.76, 0.34), emission_strength=3.2,
+        "mat_lantern_flame", (1.0, 0.92, 0.68), roughness=0.38,
+        emission_srgb=(1.0, 0.82, 0.42), emission_strength=3.4,
     )
-    m_atlas = mats.props_atlas(roughness=0.38)
+    m_atlas = mats.props_atlas(roughness=0.42)
 
     # 1. Playable Veranda Deck (engawa) at Z=0.0 extending forward to Y=-4.20 (ZERO floating edge!)
     build_continuous_plank_floor(rb, FLOOR_X_MIN, 1.34, FLOOR_FRONT_Y, FLOOR_Y_MAX, m_engawa, uv_scale=0.58, uv_rot_deg=0.0)
@@ -2164,53 +2651,59 @@ def build_room_sakura_garden(mats: MaterialLibrary) -> RoomBuilder:
     rb.box("garden_bank_R", 0.68, 2.50, FLOOR_Y_MAX + 0.03, 3.85, -0.24, -0.015, m_slate, uv_scale=0.60)
     rb.box("garden_bank_farL", -4.90, -4.45, FLOOR_FRONT_Y, 3.95, -0.24, 0.02, m_slate, uv_scale=0.60)
 
-    # Weathered mossy Kyoto granite boulders lining the pond edge
+    # Organic faceted mossy Kyoto garden boulders lining the pond edge (varied natural silhouettes, NOT identical balls!)
     rng = np.random.default_rng(303)
     boulder_specs = [
-        (-4.25, -2.20, 0.42, 0.36, 0.24), (-4.32, -1.10, 0.48, 0.42, 0.28),
-        (-4.28, 0.15, 0.46, 0.44, 0.30), (-4.22, 1.35, 0.50, 0.46, 0.32),
-        (-4.10, 2.55, 0.55, 0.48, 0.36), (-3.55, 3.45, 0.52, 0.42, 0.34),
-        (-2.50, 3.55, 0.48, 0.38, 0.28), (-1.45, 3.55, 0.50, 0.40, 0.30),
-        (-0.40, 3.52, 0.46, 0.38, 0.26), (0.58, 3.25, 0.38, 0.36, 0.24),
-        (0.68, 2.40, 0.32, 0.34, 0.18), (-2.24, 1.80, 0.20, 0.24, 0.14),
-        (-2.26, 0.30, 0.18, 0.22, 0.12), (-1.10, 2.02, 0.26, 0.18, 0.13),
-        (-2.85, -1.75, 0.34, 0.28, 0.18), (-3.60, -2.75, 0.40, 0.32, 0.22),
+        (-4.22, -2.20, 0.46, 0.32, 0.20), (-4.30, -1.05, 0.54, 0.38, 0.28),
+        (-4.24, 0.20, 0.42, 0.48, 0.22), (-4.18, 1.40, 0.56, 0.42, 0.34),
+        (-4.06, 2.58, 0.62, 0.46, 0.38), (-3.50, 3.45, 0.48, 0.36, 0.26),
+        (-2.45, 3.55, 0.54, 0.34, 0.22), (-1.40, 3.52, 0.44, 0.38, 0.26),
+        (-0.35, 3.50, 0.50, 0.32, 0.20), (0.58, 3.25, 0.36, 0.34, 0.22),
+        (0.68, 2.38, 0.30, 0.34, 0.16), (-2.24, 1.82, 0.24, 0.18, 0.12),
+        (-2.26, 0.28, 0.20, 0.24, 0.10), (-1.08, 2.02, 0.28, 0.16, 0.11),
+        (-2.85, -1.78, 0.38, 0.24, 0.14), (-3.62, -2.75, 0.44, 0.30, 0.20),
     ]
     for idx, (rx, ry, sx, sy, sz) in enumerate(boulder_specs):
         rb.rock(
-            f"pond_boulder_{idx}", (rx, ry, -0.06 + sz * 0.35), (sx, sy, sz),
-            m_slate, subdivisions=2, deform_seed=400 + idx * 17,
-            rot_euler=(0.0, 0.0, float(rng.uniform(0, math.pi))), smooth=True,
+            f"pond_boulder_{idx}", (rx, ry, -0.06 + sz * 0.32), (sx, sy, sz),
+            m_slate, subdivisions=2, deform_seed=400 + idx * 17, deform_amp=0.30,
+            rot_euler=(0.0, 0.0, float(rng.uniform(0, math.pi))), smooth=False,
         )
 
-    # Realistic multi-layered flat notched lily pads + delicate pointed lotus petals!
-    m_foliage = mats.solid("mat_foliage_dark", (0.16, 0.29, 0.15), roughness=0.32)
+    # Lush 16-bit pixel notched lily pads + delicate pink-and-cream lotus blossoms!
+    m_foliage = mats.foliage("mat_foliage_dark")
+    m_petal_lotus = mats.sakura_petal()
     bm_lilies = bmesh.new()
+    bm_lotus = bmesh.new()
     lily_specs = [
-        (-2.95, 0.55, 0.21, 0.4), (-3.28, 0.22, 0.16, 1.8), (-2.80, -0.55, 0.19, 2.5),
-        (-2.75, 1.85, 0.22, 0.9), (-1.65, 2.68, 0.23, 1.3), (-1.30, 2.45, 0.16, 3.1),
-        (-0.28, 2.75, 0.20, 2.1), (-3.45, 1.45, 0.18, 0.2),
+        (-2.95, 0.55, 0.22, 0.4), (-3.28, 0.22, 0.17, 1.8), (-2.80, -0.55, 0.20, 2.5),
+        (-2.75, 1.85, 0.23, 0.9), (-1.65, 2.68, 0.24, 1.3), (-1.30, 2.45, 0.17, 3.1),
+        (-0.28, 2.75, 0.21, 2.1), (-3.45, 1.45, 0.19, 0.2),
     ]
-    for lx, ly, rad, ang in lily_specs:
+    for l_idx, (lx, ly, rad, ang) in enumerate(lily_specs):
         segs = 14
         # Slightly cupped 2-ring flat pad with V-notch
-        c_v = bm_lilies.verts.new((lx, ly, -0.036))
+        c_v = bm_lilies.verts.new((lx, ly, -0.034))
         mid_ring, out_ring = [], []
         for s in range(segs):
             a = ang + 0.30 + (2.0 * math.pi - 0.48) * (s / (segs - 1))
-            mid_ring.append(bm_lilies.verts.new((lx + math.cos(a) * rad * 0.62, ly + math.sin(a) * rad * 0.62, -0.037)))
-            out_ring.append(bm_lilies.verts.new((lx + math.cos(a) * rad, ly + math.sin(a) * rad, -0.032)))
+            mid_ring.append(bm_lilies.verts.new((lx + math.cos(a) * rad * 0.62, ly + math.sin(a) * rad * 0.62, -0.035)))
+            out_ring.append(bm_lilies.verts.new((lx + math.cos(a) * rad, ly + math.sin(a) * rad, -0.030)))
         for s in range(segs - 1):
             bm_lilies.faces.new((c_v, mid_ring[s], mid_ring[s + 1]))
             bm_lilies.faces.new((mid_ring[s], out_ring[s], out_ring[s + 1], mid_ring[s + 1]))
-    rb._finalize_bm(bm_lilies, "lily_pads", m_foliage, uv_mode="BOX", uv_scale=2.0, smooth=False, recalc_normals=False)
+        if l_idx in (0, 4):
+            _add_sakura_blossom_to_bm(bm_lotus, Vector((lx, ly, -0.015)), Vector((0.0, -0.25, 1.0)), 0.082, rng)
+            _add_sakura_blossom_to_bm(bm_lotus, Vector((lx, ly, -0.002)), Vector((0.0, -0.15, 1.0)), 0.056, rng)
+    rb._finalize_bm(bm_lilies, "lily_pads", m_foliage, uv_mode="BOX", uv_scale=2.2, smooth=False, recalc_normals=False)
+    rb._finalize_bm(bm_lotus, "pond_lotus", m_petal_lotus, uv_mode="BOX", uv_scale=4.0, smooth=False, recalc_normals=False)
 
-    # Sleek Organic Koi Fish silhouettes gliding just below glossy water surface!
+    # Vibrant Pixel Koi Fish gliding brightly just below the sparkling turquoise water!
     koi_specs = [
-        ((-2.92, -0.15, -0.072), 0.72, 1.25, 12, 13),
-        ((-3.15, 1.20, -0.074), -0.55, 1.15, 13, 12),
-        ((-0.88, 2.65, -0.070), 0.18, 1.28, 12, 13),
-        ((-2.05, 2.75, -0.072), 2.60, 1.12, 14, 13),
+        ((-2.92, -0.15, -0.062), 0.72, 1.32, 12, 13),
+        ((-3.15, 1.20, -0.064), -0.55, 1.24, 13, 12),
+        ((-0.88, 2.65, -0.062), 0.18, 1.34, 12, 13),
+        ((-2.05, 2.75, -0.062), 2.60, 1.22, 14, 13),
     ]
     for idx, (pos, yaw, sc, c_body, c_fin) in enumerate(koi_specs):
         kx, ky, kz = pos
@@ -2237,13 +2730,13 @@ def build_room_sakura_garden(mats: MaterialLibrary) -> RoomBuilder:
             bm_f.faces.new((f0, f1, f2) if side_f > 0 else (f0, f2, f1))
         rb._finalize_bm(bm_f, f"koi_fins_{idx}", m_atlas, atlas_cell=c_fin, recalc_normals=False)
 
-    # 3. Authentic Charred-Cedar (Yakisugi) & Aged Bamboo Courtyard Enclosure + Tall Compound Wall (ZERO void!)
-    rb.box("fence_bamboo_B", -4.60, 2.35, 3.68, 3.76, -0.05, 1.85, m_bamboo, uv_mode="PLANAR_XZ")
+    # 3. Authentic Charred-Cedar (Yakisugi) & Warm Kyoto Bamboo Courtyard Fence (crisp vertical culms!)
+    rb.box("fence_bamboo_B", -4.60, 2.35, 3.68, 3.76, -0.05, 1.85, m_bamboo, uv_mode="BOX", uv_scale=0.68)
     rb.box("fence_yaki_B_low", -4.60, 2.35, 3.62, 3.70, -0.10, 0.55, m_yakisugi, uv_scale=0.65)
     rb.box("fence_cap_B", -4.64, 2.38, 3.60, 3.80, 1.84, 1.94, m_yakisugi, bevel=0.008)
     for bpx in (-4.45, -3.20, -1.95, -0.70, 0.55, 1.80):
         rb.box(f"fence_post_B_{bpx:+.1f}", bpx - 0.05, bpx + 0.05, 3.60, 3.78, -0.10, 2.02, m_yakisugi, bevel=0.006)
-    rb.box("fence_bamboo_L", -4.64, -4.56, FLOOR_FRONT_Y, 3.75, -0.05, 1.85, m_bamboo, uv_mode="PLANAR_YZ")
+    rb.box("fence_bamboo_L", -4.64, -4.56, FLOOR_FRONT_Y, 3.75, -0.05, 1.85, m_bamboo, uv_mode="BOX", uv_scale=0.68)
     rb.box("fence_cap_L", -4.68, -4.50, FLOOR_FRONT_Y, 3.78, 1.84, 1.94, m_yakisugi, bevel=0.008)
     # Taller weathered Kyoto compound plaster wall + dark kawara coping behind bamboo fence (closes horizon!)
     rb.box("compound_wall_B", -4.85, 2.60, 3.88, 4.10, -0.10, 2.42, m_plaster, uv_mode="WALL_PATINA", uv_scale=0.40)
@@ -2277,15 +2770,15 @@ def build_room_sakura_garden(mats: MaterialLibrary) -> RoomBuilder:
         trunk_radii=[0.17, 0.145, 0.115, 0.085, 0.052],
         branches=[
             ([(-3.42, 2.80, 1.95), (-3.15, 1.95, 2.42), (-2.85, 1.05, 2.55), (-2.62, 0.20, 2.38)], [0.068, 0.048, 0.032, 0.018]),
-            ([(-3.00, 2.62, 2.52), (-2.05, 2.68, 2.92), (-1.05, 2.62, 2.95), (-0.20, 2.48, 2.75)], [0.062, 0.044, 0.028, 0.016]),
+            ([(-3.00, 2.62, 2.52), (-2.05, 2.68, 2.92), (-1.05, 2.62, 2.92), (-0.15, 2.48, 2.68)], [0.062, 0.044, 0.028, 0.016]),
+            ([(-2.35, 2.65, 2.75), (-1.45, 2.50, 2.78), (-0.65, 2.45, 2.52)], [0.044, 0.030, 0.016]),
             ([(-3.35, 2.78, 2.20), (-2.65, 2.35, 2.66), (-1.90, 1.88, 2.68)], [0.052, 0.036, 0.020]),
-            ([(-3.65, 2.95, 1.65), (-3.80, 2.15, 2.10), (-3.70, 1.30, 2.18)], [0.050, 0.034, 0.018]),
         ],
         prefix="garden_sakura_L",
         seed=212,
-        blossoms_per_twig=7,
+        blossoms_per_twig=9,
         leaves_per_twig=4,
-        blossom_radius=0.068,
+        blossom_radius=0.082,
         bark_mat=m_yakisugi,
     )
     # Secondary cherry bough peeking gracefully over right Torii gate
@@ -2299,9 +2792,9 @@ def build_room_sakura_garden(mats: MaterialLibrary) -> RoomBuilder:
         ],
         prefix="garden_sakura_R",
         seed=254,
-        blossoms_per_twig=7,
+        blossoms_per_twig=9,
         leaves_per_twig=4,
-        blossom_radius=0.064,
+        blossom_radius=0.074,
         bark_mat=m_yakisugi,
     )
 
@@ -2343,24 +2836,28 @@ def build_room_sakura_garden(mats: MaterialLibrary) -> RoomBuilder:
 def build_room_tea_kitchen(mats: MaterialLibrary) -> RoomBuilder:
     rb = RoomBuilder("room_tea_kitchen")
 
-    # Curated <=14 materials -> <=14 draw calls!
-    m_floor = mats.floor_planks("mat_kitchen_floor", tint=(0.56, 0.40, 0.28), rough_min=0.34, rough_max=0.52)
-    m_cedar = mats.timber("mat_cedar_dark", tint=(0.35, 0.24, 0.17), normal_strength=0.92)
-    m_wainscot = mats.timber("mat_cedar_wainscot", tint=(0.48, 0.34, 0.23), normal_strength=0.95)
-    m_ceil = mats.ceiling_wood("mat_ceiling_cedar", tint=(0.24, 0.17, 0.13))
-    m_plaster = mats.plaster("mat_kitchen_plaster", base_rgb=(0.64, 0.59, 0.50), seed=311)
+    # Curated <=14 materials -> <=14 draw calls! Cozy Warm Ghibli Kyoto Tea Kitchen HD-2D Palette!
+    m_floor = mats.floor_planks("mat_kitchen_floor", tint=(0.98, 0.90, 0.82), rough_min=0.42, rough_max=0.60)
+    m_cedar = mats.timber("mat_cedar_dark", tint=(0.76, 0.62, 0.52), normal_strength=0.86)
+    m_wainscot = mats.timber("mat_cedar_wainscot", tint=(0.94, 0.84, 0.74), normal_strength=0.88)
+    m_ceil = mats.ceiling_wood("mat_ceiling_cedar", tint=(0.70, 0.58, 0.48))
+    m_plaster = mats.plaster(
+        "mat_kitchen_plaster",
+        palette_hex=["#CDBB98", "#DDCCA8", "#EAE0C3", "#F4EAD2", "#FBF4E2"],
+        seed=311,
+    )
     m_tile = mats.kitchen_tile()
     m_slate = mats.wet_slate("mat_slate_counter", moss_amount=0.0, tiles=0)
-    m_washi = mats.shoji_washi("mat_frosted_glass", tint=(0.86, 0.90, 0.94), emission=0.22)
-    m_copper = mats.solid("mat_aged_copper", (0.78, 0.38, 0.19), roughness=0.24, metallic=0.90)
-    m_iron = mats.solid("mat_cast_iron", (0.11, 0.11, 0.12), roughness=0.38, metallic=0.86)
+    m_washi = mats.shoji_washi("mat_frosted_glass", tint=(1.0, 0.98, 0.92), emission=0.45)
+    m_copper = mats.solid("mat_aged_copper", (0.90, 0.50, 0.27), roughness=0.24, metallic=0.88)
+    m_iron = mats.solid("mat_cast_iron", (0.28, 0.24, 0.22), roughness=0.38, metallic=0.82)
     m_bulb = mats.solid(
-        "mat_pendant_glow", (1.0, 0.86, 0.55), roughness=0.25,
-        emission_srgb=(1.0, 0.74, 0.32), emission_strength=3.6,
+        "mat_pendant_glow", (1.0, 0.92, 0.66), roughness=0.25,
+        emission_srgb=(1.0, 0.82, 0.42), emission_strength=3.8,
     )
-    m_foliage = mats.solid("mat_dusk_foliage", (0.14, 0.24, 0.13), roughness=0.56)
-    m_dusk = mats.dusk_sky(emission=0.58)
-    m_atlas = mats.props_atlas(roughness=0.32)
+    m_foliage = mats.foliage("mat_dusk_foliage")
+    m_dusk = mats.dusk_sky(emission=0.88)
+    m_atlas = mats.props_atlas(roughness=0.34)
 
     # Recessed back wall at Y = +2.30 so full 46cm-deep kitchen counter sits strictly at Y in [+1.84, +2.30] -> playable floor 100% open!
     k_back_y0 = 2.30
@@ -2538,20 +3035,24 @@ def build_room_tea_kitchen(mats: MaterialLibrary) -> RoomBuilder:
 def build_room_attic_loft(mats: MaterialLibrary) -> RoomBuilder:
     rb = RoomBuilder("room_attic_loft")
 
-    # Curated <=13 materials -> <=13 draw calls!
-    m_floor = mats.floor_planks("mat_walnut_floor", tint=(0.74, 0.54, 0.36), rough_min=0.35, rough_max=0.54)
-    m_cedar = mats.timber("mat_attic_beam", tint=(0.40, 0.28, 0.19), normal_strength=0.90)
-    m_wain = mats.timber("mat_attic_wainscot", tint=(0.54, 0.39, 0.27), normal_strength=0.90)
-    m_roof_cull = mats.ceiling_wood("mat_attic_roof_cull", tint=(0.48, 0.34, 0.24))
-    m_plaster = mats.plaster("mat_attic_plaster", base_rgb=(0.64, 0.58, 0.49), seed=317)
-    m_iron = mats.solid("mat_industrial_iron", (0.13, 0.13, 0.14), roughness=0.44, metallic=0.84)
-    m_lamp_glow = mats.solid(
-        "mat_desk_lamp_glow", (1.0, 0.86, 0.54), roughness=0.32,
-        emission_srgb=(1.0, 0.76, 0.32), emission_strength=3.2,
+    # Curated <=10 materials -> <=10 draw calls! Sunlit Golden-Amber Studio Ghibli Attic Loft HD-2D!
+    m_floor = mats.floor_planks("mat_walnut_floor", tint=(1.0, 0.95, 0.86), rough_min=0.44, rough_max=0.62)
+    m_cedar = mats.timber("mat_attic_beam", tint=(0.84, 0.70, 0.56), normal_strength=0.86)
+    m_wain = mats.timber("mat_attic_wainscot", tint=(0.98, 0.88, 0.76), normal_strength=0.86)
+    m_roof_cull = mats.ceiling_wood("mat_attic_roof_cull", tint=(0.92, 0.78, 0.64))
+    m_plaster = mats.plaster(
+        "mat_attic_plaster",
+        palette_hex=["#CEBD9B", "#DFCFAF", "#EDE0C4", "#F6ECD5", "#FCF5E5"],
+        seed=317,
     )
-    m_dusk = mats.dusk_sky(emission=0.82)
-    m_vine = mats.solid("mat_ivy_leaf", (0.16, 0.32, 0.15), roughness=0.50)
-    m_atlas = mats.props_atlas(roughness=0.62)
+    m_iron = mats.solid("mat_industrial_iron", (0.21, 0.22, 0.25), roughness=0.48, metallic=0.80)
+    m_lamp_glow = mats.solid(
+        "mat_desk_lamp_glow", (1.0, 0.92, 0.66), roughness=0.30,
+        emission_srgb=(1.0, 0.82, 0.42), emission_strength=3.4,
+    )
+    m_dusk = mats.day_sky(emission=0.96)
+    m_vine = mats.foliage("mat_ivy_leaf", tint=(1.0, 1.0, 0.94))
+    m_atlas = mats.props_atlas(roughness=0.54)
 
     # Recessed back wall at Y = +2.26 so built-in perimeter bookcase sits strictly at Y in [+1.84, +2.26] -> playable floor clear!
     by0 = 2.26
@@ -2619,7 +3120,7 @@ def build_room_attic_loft(mats: MaterialLibrary) -> RoomBuilder:
     r_nrm = Vector((-r_dir.z, 0.0, r_dir.x)).normalized()
     assert r_nrm.z < -0.5, f"Right pitched roof normal must point downward (-Z), got {r_nrm}"
 
-    def _inward_slope_panel(name: str, p0: Vector, sdir: Vector, snrm: Vector, s0: float, s1: float, y0: float, y1: float, mat: bpy.types.Material, flip_wind: bool = False) -> None:
+    def _inward_slope_panel(name: str, p0: Vector, sdir: Vector, snrm: Vector, s0: float, s1: float, y0: float, y1: float, mat: bpy.types.Material, flip_wind: bool = False, uv_mode: str = "BOX") -> None:
         q0 = p0 + sdir * s0 + Vector((0.0, y0, 0.0))
         q1 = p0 + sdir * s1 + Vector((0.0, y0, 0.0))
         q2 = p0 + sdir * s1 + Vector((0.0, y1, 0.0))
@@ -2627,7 +3128,7 @@ def build_room_attic_loft(mats: MaterialLibrary) -> RoomBuilder:
         # Ensure normal aligns with snrm (strictly downward -Z!)
         cand_n = (q1 - q0).cross(q3 - q0)
         pts = (q0, q1, q2, q3) if cand_n.dot(snrm) > 0 else (q0, q3, q2, q1)
-        rb.single_sided_quad(name, tuple(tuple(p) for p in pts), mat, uv_mode="BOX", uv_scale=0.52)
+        rb.single_sided_quad(name, tuple(tuple(p) for p in pts), mat, uv_mode=uv_mode, uv_scale=0.52)
 
     def _open_slope_rafter(name: str, p0: Vector, sdir: Vector, snrm: Vector, s0: float, s1: float, y0: float, y1: float, depth: float, mat: bpy.types.Material) -> None:
         """Exposed pitched rafter open on its outer roof side (normal +Z) so Build Mode sees straight down!"""
@@ -2679,10 +3180,10 @@ def build_room_attic_loft(mats: MaterialLibrary) -> RoomBuilder:
     # Transverse industrial iron mullion bars across skylight
     for ms in (sky_s0, 0.5 * (sky_s0 + sky_s1), sky_s1):
         _open_slope_rafter(f"sky_mh_{ms:.2f}", lp0, l_dir, l_nrm, ms - 0.022, ms + 0.022, sky_y0, sky_y1, 0.06, m_iron)
-    # Glowing dusk sky panel tucked cleanly behind skylight (single-sided inward so Build Mode sees right through!)
+    # Glowing sunlit blue-and-peach sky panel tucked cleanly behind skylight (single-sided inward!)
     sky_back_p0 = lp0 - l_nrm * 0.12
-    _inward_slope_panel("skylight_sky", sky_back_p0, l_dir, l_nrm, sky_s0 - 0.04, sky_s1 + 0.04, sky_y0 - 0.04, sky_y1 + 0.04, m_dusk)
-    mats._mats["mat_dusk_sky"].use_backface_culling = True
+    _inward_slope_panel("skylight_sky", sky_back_p0, l_dir, l_nrm, sky_s0 - 0.04, sky_s1 + 0.04, sky_y0 - 0.04, sky_y1 + 0.04, m_dusk, uv_mode="PLANAR_YZ")
+    m_dusk.use_backface_culling = True
 
     # 5. Back Gable Window + Terracotta Pot with Realistic Heart-Leaf Trailing Ivy Vine!
     rb.box("gw_sill", gwx0 - 0.08, gwx1 + 0.08, by0 - 0.14, by1 + 0.04, gwz0 - 0.05, gwz0 + 0.02, m_cedar, bevel=0.006)
@@ -2802,25 +3303,29 @@ def build_room_attic_loft(mats: MaterialLibrary) -> RoomBuilder:
 def build_room_moon_study(mats: MaterialLibrary) -> RoomBuilder:
     rb = RoomBuilder("room_moon_study")
 
-    # Curated <=13 materials -> <=13 draw calls!
-    m_walnut_floor = mats.floor_planks("mat_mahogany_floor", tint=(0.34, 0.21, 0.15), rough_min=0.32, rough_max=0.48)
-    m_walnut = mats.timber("mat_walnut_trim", tint=(0.24, 0.15, 0.11), normal_strength=0.92)
-    m_ceil = mats.ceiling_wood("mat_study_ceiling", tint=(0.18, 0.12, 0.09))
-    m_plaster = mats.plaster("mat_study_plaster", base_rgb=(0.56, 0.52, 0.45), seed=323)
-    m_heri = mats.solid("mat_heri_midnight", (0.08, 0.11, 0.18), roughness=0.84)
-    m_washi = mats.shoji_washi("mat_moon_washi", tint=(0.82, 0.88, 0.98), emission=0.20)
-    m_night_sky = mats.night_sky(emission=0.92)
+    # Curated <=13 materials -> <=13 draw calls! Dreamy Midnight-Indigo HD-2D Scholar's Study!
+    m_walnut_floor = mats.floor_planks("mat_mahogany_floor", tint=(0.66, 0.52, 0.48), rough_min=0.44, rough_max=0.62)
+    m_walnut = mats.timber("mat_walnut_trim", tint=(0.56, 0.44, 0.40), normal_strength=0.88)
+    m_ceil = mats.ceiling_wood("mat_study_ceiling", tint=(0.50, 0.40, 0.38))
+    m_plaster = mats.plaster(
+        "mat_study_plaster",
+        palette_hex=["#A8977D", "#BCAA8C", "#CFC0A2", "#E1D3B6", "#EFE4CA"],
+        seed=323,
+    )
+    m_heri = mats.heri("mat_heri_midnight", style="midnight")
+    m_washi = mats.shoji_washi("mat_moon_washi", tint=(0.88, 0.92, 1.0), emission=0.38)
+    m_night_sky = mats.night_sky(emission=1.02)
     m_moon = mats.solid(
-        "mat_crescent_moon", (1.0, 0.96, 0.80), roughness=0.20,
-        emission_srgb=(1.0, 0.93, 0.72), emission_strength=3.4,
+        "mat_crescent_moon", (1.0, 0.95, 0.72), roughness=0.20,
+        emission_srgb=(1.0, 0.90, 0.56), emission_strength=3.8,
     )
-    m_bamboo_sil = mats.solid("mat_moon_bamboo", (0.04, 0.10, 0.13), roughness=0.68)
-    m_brass = mats.solid("mat_antique_brass", (0.76, 0.54, 0.20), roughness=0.26, metallic=0.88)
+    m_bamboo_sil = mats.foliage("mat_moon_bamboo", tint=(0.24, 0.36, 0.46))
+    m_brass = mats.solid("mat_antique_brass", (0.88, 0.66, 0.26), roughness=0.26, metallic=0.86)
     m_sconce_glow = mats.solid(
-        "mat_sconce_amber", (1.0, 0.82, 0.44), roughness=0.24,
-        emission_srgb=(1.0, 0.72, 0.26), emission_strength=3.8,
+        "mat_sconce_amber", (1.0, 0.88, 0.54), roughness=0.24,
+        emission_srgb=(1.0, 0.76, 0.30), emission_strength=4.2,
     )
-    m_atlas = mats.props_atlas(roughness=0.62)
+    m_atlas = mats.props_atlas(roughness=0.56)
 
     # 1. Woven Tatami + Dark Aged Mahogany/Walnut Floorboards extending forward to Y=-4.20!
     build_tatami_with_extended_apron(rb, mats, m_walnut_floor, m_heri)
@@ -3095,8 +3600,8 @@ def normalize_and_apply_transforms(objects: Iterable[bpy.types.Object]) -> None:
         obj.scale = (1.0, 1.0, 1.0)
 
 
-def inspect_glb_header(filepath: Path) -> tuple[int, int, int, list[str]]:
-    """Return (draw_calls, unique_materials, packed_images, single_sided_mats) directly from GLB JSON."""
+def inspect_glb_header(filepath: Path) -> tuple[int, int, int, list[str], list[int], bool]:
+    """Return (draw_calls, unique_materials, packed_images, single_sided_mats, mag_filters, all_nearest)."""
     data = filepath.read_bytes()
     json_len = struct.unpack("<I", data[12:16])[0]
     gltf = json.loads(data[20 : 20 + json_len].decode("utf-8"))
@@ -3105,7 +3610,10 @@ def inspect_glb_header(filepath: Path) -> tuple[int, int, int, list[str]]:
     n_mats = len(mats)
     n_imgs = len(gltf.get("images", []))
     single_sided = [m.get("name", "?") for m in mats if not m.get("doubleSided", False)]
-    return draw_calls, n_mats, n_imgs, single_sided
+    samplers = gltf.get("samplers", [])
+    mag_filters = [s.get("magFilter", -1) for s in samplers]
+    all_nearest = bool(samplers) and all(mf == 9728 for mf in mag_filters)
+    return draw_calls, n_mats, n_imgs, single_sided, mag_filters, all_nearest
 
 
 def export_glb(filepath: Path, objects: list[bpy.types.Object]) -> int:
@@ -3128,7 +3636,7 @@ def export_glb(filepath: Path, objects: list[bpy.types.Object]) -> int:
 
 
 def setup_preview_lighting_and_camera(room_id: str) -> None:
-    """Configure full-bleed low-angle Stray Play Camera & dramatic moody studio lighting."""
+    """Configure full-bleed low-angle HD-2D Play Camera & warm Studio Ghibli x Octopath lighting."""
     scene = bpy.context.scene
     scene.render.engine = "BLENDER_EEVEE"
     scene.render.resolution_x = PREVIEW_W
@@ -3146,32 +3654,36 @@ def setup_preview_lighting_and_camera(room_id: str) -> None:
             if mat.use_backface_culling and ("ceiling" in mat.name or "roof" in mat.name or "eaves" in mat.name or "sky" in mat.name):
                 obj.visible_shadow = False
 
-    world = bpy.data.worlds.new("StrayWorld")
+    world = bpy.data.worlds.new("GhibliHD2DWorld")
     scene.world = world
     if world.node_tree is None:
         world.use_nodes = True
     bg = world.node_tree.nodes.get("Background")
 
-    # Moody dark twilight/dusk ambient base so practical lamps & window sunbeams drive contrast!
+    # Warm, joyful, luminous Studio Ghibli HD-2D ambient balance (with rich Octopath 3D shadow contrast!)
     if room_id == "room_moon_study":
-        bg.inputs["Color"].default_value = (*srgb_to_linear((0.05, 0.08, 0.16)), 1.0)
-        bg.inputs["Strength"].default_value = 0.25
-        scene.view_settings.exposure = 0.22
+        bg.inputs["Color"].default_value = (*srgb_to_linear((0.12, 0.18, 0.36)), 1.0)
+        bg.inputs["Strength"].default_value = 0.22
+        scene.view_settings.exposure = 0.24
     elif room_id == "room_sakura_garden":
-        bg.inputs["Color"].default_value = (*srgb_to_linear((0.10, 0.14, 0.24)), 1.0)
-        bg.inputs["Strength"].default_value = 0.35
-        scene.view_settings.exposure = 0.16
-    else:
-        bg.inputs["Color"].default_value = (*srgb_to_linear((0.12, 0.14, 0.20)), 1.0)
-        bg.inputs["Strength"].default_value = 0.28
+        bg.inputs["Color"].default_value = (*srgb_to_linear((0.52, 0.40, 0.54)), 1.0)
+        bg.inputs["Strength"].default_value = 0.44
         scene.view_settings.exposure = 0.18
+    elif room_id == "room_attic_loft":
+        bg.inputs["Color"].default_value = (*srgb_to_linear((0.52, 0.48, 0.46)), 1.0)
+        bg.inputs["Strength"].default_value = 0.42
+        scene.view_settings.exposure = 0.18
+    else:
+        bg.inputs["Color"].default_value = (*srgb_to_linear((0.44, 0.40, 0.38)), 1.0)
+        bg.inputs["Strength"].default_value = 0.36
+        scene.view_settings.exposure = 0.20
 
-    # Intimate low-angle Stray Play Camera (portrait 720x1280, lens 30mm, full-bleed wide portrait!)
-    cam_data = bpy.data.cameras.new("StrayPlayCamera")
+    # Intimate low-angle HD-2D Play Camera (portrait 720x1280, lens 30mm, full-bleed wide portrait!)
+    cam_data = bpy.data.cameras.new("HD2DPlayCamera")
     cam_data.sensor_fit = "HORIZONTAL"
     cam_data.sensor_width = 36.0
     cam_data.lens = CAM_LENS
-    cam_obj = bpy.data.objects.new("StrayPlayCamera", cam_data)
+    cam_obj = bpy.data.objects.new("HD2DPlayCamera", cam_data)
     bpy.context.collection.objects.link(cam_obj)
     cam_obj.location = Vector(CAM_LOCATION)
     direction = Vector(CAM_TARGET) - cam_obj.location
@@ -3191,7 +3703,7 @@ def setup_preview_lighting_and_camera(room_id: str) -> None:
         ldata.energy = energy
         ldata.color = srgb_to_linear(color_srgb)
         if ltype == "SUN":
-            ldata.angle = math.radians(4.5)
+            ldata.angle = math.radians(4.0)
         elif ltype == "AREA":
             ldata.size = size
         elif ltype == "POINT":
@@ -3203,64 +3715,70 @@ def setup_preview_lighting_and_camera(room_id: str) -> None:
             lobj.rotation_euler = (Vector(rot_target) - lobj.location).to_track_quat("-Z", "Y").to_euler()
 
     if room_id == "room_living_room":
-        # Golden-hour Kyoto sun raking diagonally through open left shoji across tatami & cedar!
-        _add_light("GoldenSun", "SUN", (-4.8, -1.6, 4.8), (0.6, 0.5, 0.0), 4.4, (1.0, 0.78, 0.52))
+        # Golden afternoon Kyoto sun raking diagonally through open left shoji across matcha tatami & honey-cedar!
+        _add_light("GoldenSun", "SUN", (-4.8, -1.6, 4.8), (0.6, 0.5, 0.0), 5.4, (1.0, 0.85, 0.60))
         # Warm glowing hanging washi pendant lamp pool
-        _add_light("PendantWarm", "POINT", (0.0, 0.10, 2.38), None, 105.0, (1.0, 0.78, 0.44), size=0.30)
-        # Warm stone toro lantern & golden twilight glow illuminating left courtyard bamboo & cherry blossoms!
-        _add_light("ToroGlow", "POINT", (-3.02, 1.38, 0.92), None, 145.0, (1.0, 0.74, 0.34), size=0.24)
-        _add_light("CourtyardSun", "AREA", (-3.25, 0.80, 3.20), (-3.10, 1.20, 0.50), 160.0, (1.0, 0.84, 0.64), size=1.8)
+        _add_light("PendantWarm", "POINT", (0.0, 0.10, 2.38), None, 125.0, (1.0, 0.82, 0.50), size=0.32)
+        # Soft warm ceiling bounce so handcrafted pixel rafters stay cozy with rich depth!
+        _add_light("CeilingBounce", "AREA", (0.0, -1.4, 0.85), (0.0, 0.2, 3.35), 58.0, (1.0, 0.86, 0.68), size=2.8)
+        # Warm stone toro lantern & sunlit courtyard bounce making pink sakura & bamboo sing!
+        _add_light("ToroGlow", "POINT", (-3.02, 1.38, 0.92), None, 155.0, (1.0, 0.78, 0.40), size=0.26)
+        _add_light("CourtyardSun", "AREA", (-3.25, 0.80, 3.20), (-3.10, 1.20, 0.50), 210.0, (1.0, 0.90, 0.76), size=2.0)
         # Subtle warm hallway spill behind right indigo noren
-        _add_light("HallwaySpill", "POINT", (2.65, 0.80, 1.65), None, 60.0, (1.0, 0.70, 0.36), size=0.30)
-        # Soft cool twilight fill from front-right so shadows keep rich blue-slate readability
-        _add_light("CoolFill", "AREA", (1.4, -3.4, 2.1), (-0.4, 0.6, 0.8), 46.0, (0.64, 0.76, 0.96), size=2.6)
+        _add_light("HallwaySpill", "POINT", (2.65, 0.80, 1.65), None, 72.0, (1.0, 0.78, 0.46), size=0.30)
+        # Gentle cool-lavender Ghibli shadow fill from front-right (placed behind camera so zero floor cutoff!)
+        _add_light("SoftFill", "AREA", (1.2, -4.1, 2.0), (-0.3, 0.6, 0.7), 44.0, (0.78, 0.84, 1.0), size=2.8)
 
     elif room_id == "room_sakura_garden":
-        # Moody twilight rain-kissed Kyoto courtyard: cool dusk sky + warm lantern & reflective teal water!
-        _add_light("DuskKey", "SUN", (-4.2, 2.4, 5.4), (0.5, -0.4, 0.0), 2.5, (0.72, 0.82, 1.0))
-        # Grazing twilight sky panel reflecting right off the glossy koi pond surface toward camera!
-        _add_light("PondSkyReflect", "AREA", (-2.60, 2.85, 2.65), (-2.60, 0.60, -0.05), 220.0, (0.58, 0.86, 1.0), size=3.0)
-        # Warm golden lantern glow casting rich amber reflections across the dark-teal ripples & koi!
-        _add_light("PondToro", "POINT", (-3.05, 2.65, 1.02), None, 240.0, (1.0, 0.72, 0.30), size=0.28)
-        # Warm hanging veranda eave lantern casting golden pool on wet cedar planks
-        _add_light("VerandaLamp", "POINT", (1.45, 0.95, 2.32), None, 155.0, (1.0, 0.76, 0.38), size=0.26)
-        # Warm interior shoji glow spilling out onto veranda deck
-        _add_light("ShojiSpill", "AREA", (1.92, 0.25, 1.55), (-1.2, 0.25, 0.3), 78.0, (1.0, 0.78, 0.44), size=1.8)
-        # Soft rim highlight on foreground deck planks
-        _add_light("DeckFill", "AREA", (-0.8, -3.4, 1.9), (0.2, 0.8, 0.4), 42.0, (0.64, 0.76, 0.96), size=2.4)
+        # Joyful Ghibli sunset-rose Kyoto garden: warm peach-gold sun + sparkling turquoise pond + lantern!
+        _add_light("SunsetKey", "SUN", (-4.2, 2.4, 5.2), (0.5, -0.4, 0.0), 3.6, (1.0, 0.82, 0.68))
+        # Luminous turquoise-sky bounce illuminating the sparkling koi pond, orange koi & green lily pads!
+        _add_light("PondSkyLight", "AREA", (-2.75, 2.20, 2.85), (-2.60, 0.60, -0.05), 240.0, (0.74, 0.96, 1.0), size=3.2)
+        # Warm golden lantern glow casting rich amber reflections across the turquoise pixel ripples!
+        _add_light("PondToro", "POINT", (-3.05, 2.65, 1.02), None, 210.0, (1.0, 0.76, 0.36), size=0.28)
+        # Warm hanging veranda eave lantern + subtle bounce warming the veranda rafters with rich depth!
+        _add_light("VerandaLamp", "POINT", (1.45, 0.95, 2.32), None, 165.0, (1.0, 0.80, 0.44), size=0.28)
+        _add_light("EavesBounce", "AREA", (0.2, -1.2, 0.95), (0.2, 0.4, 3.35), 55.0, (1.0, 0.82, 0.62), size=2.8)
+        # Warm interior shoji glow spilling out onto honey-cedar veranda planks
+        _add_light("ShojiSpill", "AREA", (1.92, 0.25, 1.55), (-1.2, 0.25, 0.3), 100.0, (1.0, 0.84, 0.56), size=2.0)
+        # Warm-rose dusk fill illuminating vermilion torii gate, foreground deck & sakura boughs!
+        _add_light("ToriiSunset", "AREA", (-0.4, -4.1, 2.0), (0.3, 2.6, 1.2), 82.0, (1.0, 0.86, 0.80), size=2.8)
 
     elif room_id == "room_tea_kitchen":
-        # Cozy moody Tokyo/Kyoto izakaya kitchen: warm twin pendants + cool misty dusk window!
-        _add_light("PendantL", "POINT", (-0.15, 1.88, 2.24), None, 130.0, (1.0, 0.74, 0.36), size=0.24)
-        _add_light("PendantR", "POINT", (1.12, 1.88, 2.24), None, 130.0, (1.0, 0.76, 0.40), size=0.24)
-        # Subtle ember glow under copper kettle
-        _add_light("EmberGlow", "POINT", (-0.18, 1.98, 1.02), None, 20.0, (1.0, 0.40, 0.12), size=0.10)
-        # Cool misty blue dusk light entering through wooden kitchen window
-        _add_light("WindowDusk", "AREA", (-1.28, 2.08, 1.92), (-0.4, -0.4, 0.4), 62.0, (0.58, 0.76, 1.0), size=1.1)
-        # Low warm-neutral kitchen bounce lighting cabinet doors & foreground cedar planks!
-        _add_light("KitchenBounce", "AREA", (0.2, -2.6, 1.35), (0.2, 1.95, 0.55), 72.0, (0.94, 0.82, 0.70), size=2.6)
+        # Cozy warm Kyoto tea kitchen: twin glowing golden pendants + sunlit window + seamless floor bounce!
+        _add_light("PendantL", "POINT", (-0.15, 1.76, 2.22), None, 130.0, (1.0, 0.80, 0.44), size=0.28)
+        _add_light("PendantR", "POINT", (1.12, 1.76, 2.22), None, 130.0, (1.0, 0.82, 0.48), size=0.28)
+        # Cozy hearth ember glow under gleaming copper kettle
+        _add_light("EmberGlow", "POINT", (-0.18, 1.98, 1.02), None, 26.0, (1.0, 0.48, 0.16), size=0.12)
+        # Warm golden-sunset & sky breeze pouring through wooden kitchen window
+        _add_light("WindowLight", "AREA", (-1.28, 2.08, 1.92), (-0.4, -0.4, 0.4), 100.0, (1.0, 0.86, 0.72), size=1.2)
+        # Seamless warm kitchen bounce positioned near camera so entire floor is warmly lit (zero cutoff line!)
+        _add_light("KitchenBounce", "AREA", (0.2, -4.1, 1.85), (0.2, 1.4, 0.55), 105.0, (1.0, 0.88, 0.72), size=3.0)
+        # Gentle upward bounce illuminating the pixel timber ceiling & beams with rich shadow depth!
+        _add_light("CeilingBounce", "AREA", (0.0, -1.4, 0.95), (0.0, 0.4, 3.35), 62.0, (1.0, 0.84, 0.64), size=2.8)
 
     elif room_id == "room_attic_loft":
-        # Stray Clementine attic: dramatic golden-dusk shafts washing through sloped skylight + warm rafters!
-        _add_light("SkylightSun", "SUN", (-5.2, -0.8, 5.2), (1.0, 0.3, 0.0), 4.0, (1.0, 0.74, 0.46))
-        _add_light("SkylightWash", "AREA", (-1.15, 0.15, 2.45), (0.8, 0.2, 0.0), 105.0, (0.98, 0.78, 0.56), size=1.6)
+        # Sunlit Studio Ghibli golden-amber attic: warm afternoon sunbeams streaming through blue skylight!
+        _add_light("SkylightSun", "SUN", (-5.2, -0.8, 5.2), (1.0, 0.3, 0.0), 5.4, (1.0, 0.85, 0.58))
+        _add_light("SkylightWash", "AREA", (-1.15, 0.15, 2.45), (0.8, 0.2, 0.0), 125.0, (0.94, 0.92, 0.88), size=1.8)
         # Warm glowing ceramic desk lamp on back bookcase
-        _add_light("DeskLamp", "POINT", (-0.18, 1.90, 1.50), None, 80.0, (1.0, 0.72, 0.32), size=0.18)
-        # Warm caged industrial Edison pendant casting warm glow up onto exposed pitched rafters!
-        _add_light("EdisonLamp", "POINT", (0.0, 0.15, 2.38), None, 135.0, (1.0, 0.74, 0.38), size=0.30)
-        # Soft warm upward bounce illuminating pitched cedar roof planks & rafters overhead
-        _add_light("RoofBounce", "AREA", (0.1, -1.6, 1.15), (0.0, 0.1, 3.45), 95.0, (0.96, 0.78, 0.60), size=2.8)
-        # Cool twilight attic shadow fill
-        _add_light("AtticCool", "AREA", (1.2, -3.4, 1.8), (-0.4, 0.8, 0.9), 36.0, (0.60, 0.72, 0.95), size=2.4)
+        _add_light("DeskLamp", "POINT", (-0.18, 1.90, 1.50), None, 105.0, (1.0, 0.78, 0.40), size=0.22)
+        # Warm caged Edison pendant casting golden glow onto pitched amber rafters!
+        _add_light("EdisonLamp", "POINT", (0.0, 0.15, 2.38), None, 135.0, (1.0, 0.80, 0.44), size=0.32)
+        # Gentle warm upward bounce illuminating pitched honey-amber roof boards cleanly (zero flat wash!)
+        _add_light("RoofBounce", "AREA", (0.0, -1.4, 1.05), (0.0, 0.1, 3.55), 68.0, (1.0, 0.86, 0.68), size=2.8)
+        # Soft bright fill from behind camera illuminating bookcase & trailing green ivy
+        _add_light("AtticFill", "AREA", (0.6, -4.1, 1.8), (-0.2, 1.4, 0.8), 48.0, (0.90, 0.92, 1.0), size=2.6)
 
     elif room_id == "room_moon_study":
-        # Midnight Kyoto scholar's study: crisp silver-blue moonlight vs glowing antique brass sconce!
-        _add_light("MoonBeam", "SUN", (-1.0, 4.5, 4.2), (0.2, -1.2, 0.0), 2.1, (0.60, 0.78, 1.0))
-        _add_light("MoonWindowSpill", "AREA", (0.0, 1.70, 1.56), (0.0, -1.2, 0.15), 68.0, (0.58, 0.78, 1.0), size=1.05)
-        # Dramatic warm amber glow from right-wall antique brass & washi sconce!
-        _add_light("BrassSconce", "POINT", (1.72, 0.72, 1.72), None, 145.0, (1.0, 0.68, 0.26), size=0.20)
-        # Gentle cool-warm readability fill across left recessed walnut bookshelf & scrolls
-        _add_light("StudyShelfFill", "AREA", (0.4, -2.6, 1.8), (-2.1, 0.55, 1.15), 62.0, (0.72, 0.78, 0.94), size=2.4)
+        # Dreamy Kyoto midnight scholar's study: luminous silver-indigo moonlight vs warm glowing golden sconce!
+        _add_light("MoonBeam", "SUN", (-1.0, 4.5, 4.2), (0.2, -1.2, 0.0), 2.8, (0.58, 0.74, 1.0))
+        _add_light("MoonWindowSpill", "AREA", (0.0, 1.70, 1.56), (0.0, -1.2, 0.15), 115.0, (0.54, 0.74, 1.0), size=1.15)
+        # Dramatic warm golden-amber lantern glow radiating from right-wall antique brass sconce!
+        _add_light("BrassSconce", "POINT", (1.70, 0.72, 1.72), None, 220.0, (1.0, 0.70, 0.26), size=0.22)
+        # Cool moonlit-indigo fill across left recessed walnut bookcase & scrolls (keeps magical midnight mood!)
+        _add_light("StudyShelfFill", "AREA", (0.4, -3.9, 1.85), (-2.1, 0.55, 1.15), 58.0, (0.62, 0.74, 1.0), size=2.6)
+        _add_light("StudyCeilingBounce", "AREA", (0.2, -1.4, 0.90), (0.0, 0.2, 3.35), 42.0, (0.68, 0.70, 0.88), size=2.6)
 
 
 def render_preview(filepath: Path) -> None:
@@ -3297,9 +3815,9 @@ def parse_only_filter(argv: list[str]) -> list[str]:
 
 def main() -> None:
     targets = parse_only_filter(sys.argv)
-    print(f"\n=== Building Stray-Photorealistic Japanese Rooms ({len(targets)} rooms) ===")
+    print(f"\n=== Building Square Enix HD-2D Pixel-Art 3D Japanese Rooms ({len(targets)} rooms) ===")
 
-    with tempfile.TemporaryDirectory(prefix="pana_stray_rooms_") as tmp_str:
+    with tempfile.TemporaryDirectory(prefix="pana_hd2d_rooms_") as tmp_str:
         tmp_dir = Path(tmp_str)
         summary = []
 
@@ -3314,34 +3832,36 @@ def main() -> None:
             glb_path = MODELS_DIR / f"{room_id}.glb"
             size_bytes = export_glb(glb_path, rb.objects)
             size_kb = size_bytes / 1024.0
-            draw_calls, n_mats, n_imgs, single_sided = inspect_glb_header(glb_path)
+            draw_calls, n_mats, n_imgs, single_sided, mag_filters, all_nearest = inspect_glb_header(glb_path)
 
             setup_preview_lighting_and_camera(room_id)
             png_path = PREVIEWS_DIR / f"{room_id}.png"
             render_preview(png_path)
 
             flags = []
-            if tris > 15000:
-                flags.append(f"TRIS({tris}>15000)")
-            if size_bytes > 1_500_000:
-                flags.append(f"SIZE({size_kb:.1f}KB>1500KB)")
+            if tris > 14000:
+                flags.append(f"TRIS({tris}>14000)")
+            if size_bytes > 1_400_000:
+                flags.append(f"SIZE({size_kb:.1f}KB>1400KB)")
             if draw_calls > 16:
                 flags.append(f"DRAWS({draw_calls}>16)")
             if not single_sided:
                 flags.append("NO_BACKFACE_CULL_CEILING")
+            if not all_nearest:
+                flags.append(f"NOT_NEAREST({mag_filters})")
             status = "OK" if not flags else "WARN:" + ",".join(flags)
 
-            summary.append((room_id, tris, draw_calls, n_mats, n_imgs, size_kb, single_sided, status))
+            summary.append((room_id, tris, draw_calls, n_mats, n_imgs, size_kb, single_sided, mag_filters, status))
             print(
                 f"[{status}] {room_id}: {tris:,} tris | {draw_calls} draws | {n_mats} mats | "
-                f"{n_imgs} imgs | {size_kb:.1f} KB | singleSided={single_sided} | preview -> {png_path.name}"
+                f"{n_imgs} imgs | {size_kb:.1f} KB | magFilters={mag_filters} | singleSided={single_sided} | preview -> {png_path.name}"
             )
 
     print("\n=== Summary ===")
-    for room_id, tris, draw_calls, n_mats, n_imgs, size_kb, single_sided, status in summary:
+    for room_id, tris, draw_calls, n_mats, n_imgs, size_kb, single_sided, mag_filters, status in summary:
         print(
             f"  {room_id:<20} {tris:>7,} tris  {draw_calls:>2} draws  {n_mats:>2} mats  "
-            f"{n_imgs:>2} imgs  {size_kb:>7.1f} KB  {status}"
+            f"{n_imgs:>2} imgs  {size_kb:>7.1f} KB  mag={mag_filters}  {status}"
         )
 
 

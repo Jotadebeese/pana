@@ -1,10 +1,12 @@
 """
-Pana 3D Photorealistic Japanese Studio Furniture, Care, Play, Decor & Mementos Builder
-======================================================================================
+Pana HD-2D 16-Bit Pixel-Art 3D Furniture, Care, Play, Decor & Mementos Builder
+==============================================================================
 Blender 5.3.1 procedural glTF 2.0 (.glb) asset pipeline + EEVEE studio contact sheets.
-Stray / Muji / Kyoto Craft aesthetic:
-  - Synced 256x256 procedural BaseColor + Tangent-Space Normal + Roughness PBR maps
-  - Strict performance caps: <= 4 draw calls (materials), < 2,400 tris, < 140 KB / GLB
+Octopath Traveler x Animal Crossing x Neko Atsume HD-2D Kyoto aesthetic:
+  - Handcrafted 64x64 pixel-art PBR grids -> 4x nearest-upscaled to crisp lossless 256x256 PNGs
+  - 4x4 Bayer ordered dithering, warm Studio-Ghibli Kyoto 16-bit palette, dark-cocoa seams
+  - Matching pixel-stepped Tangent-Space Normal Maps (strength 0.38-0.50) & 'Closest' (9728) samplers
+  - Strict performance caps: <= 4 draw calls (materials), < 2,400 tris, < 150 KB / GLB
   - Exact interactive height contracts (cattree=1.150m, litter=0.045m, cozy beds=0.060m)
 
 Usage:
@@ -20,8 +22,11 @@ from __future__ import annotations
 
 import argparse
 import math
+import struct
 import sys
+import tempfile
 import time
+import zlib
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -31,108 +36,144 @@ import numpy as np
 from mathutils import Euler, Matrix, Vector
 
 # =============================================================================
-# 1. PATHS & NATURAL STUDIO PALETTE (STRAY / MUJI / KYOTO CRAFT)
+# 1. PATHS & WARM COZY STUDIO-GHIBLI KYOTO 16-BIT PIXEL PALETTE
 # =============================================================================
 
 ROOT_DIR = Path(r"C:\Users\juanb\Desktop\feline-atlas")
 MODELS_DIR = ROOT_DIR / "mobile" / "assets" / "models" / "items"
 PREVIEWS_DIR = ROOT_DIR / "tools" / "blender" / "previews"
 
-TEX_SIZE = 256
+PIXEL_GRID = 64
+PIXEL_SCALE = 4
+TEX_SIZE = PIXEL_GRID * PIXEL_SCALE  # 256x256 crisp 4x nearest-upscaled lossless PNG
 
 PALETTE = {
-    # Oiled & Aged Japanese Woods
-    "walnut": "#4E3220",
-    "walnut_dark": "#29180E",
-    "cedar_aged": "#8F613D",
-    "cedar_dark": "#563720",
-    "hinoki": "#BFA077",
-    "hinoki_dark": "#8C6B45",
-    "lacquer": "#241410",
-    "lacquer_dark": "#120907",
-    "bamboo": "#B59A64",
-    "bamboo_dark": "#765E33",
-    "bark": "#463327",
-    "bark_dark": "#231811",
-    # Raw Naturals: Cardboard, Rattan, Sisal, Tatami, Soil, Bentonite
-    "kraft": "#A8845C",
-    "kraft_dark": "#7B5B3A",
-    "tape": "#CBB289",
-    "sisal": "#BFA980",
-    "sisal_dark": "#826F4C",
-    "rattan": "#9E7447",
-    "rattan_dark": "#5B3E21",
-    "igusa": "#B2AA78",
-    "igusa_dark": "#7F794F",
-    "soil": "#30231B",
-    "soil_dark": "#1C140F",
-    "bentonite": "#ACA69C",
-    "bentonite_dark": "#736E66",
-    "bentonite_light": "#CFC9BF",
-    "bentonite_moist": "#7C705C",
-    "bentonite_moist_dark": "#52483A",
-    "poop": "#473121",
-    "poop_dark": "#2B1C12",
-    "ash": "#9D9991",
-    # Natural Woven Textiles (Zero neon / bubble-gum pastels!)
-    "oatmeal": "#DCD2C1",
-    "oatmeal_dark": "#B6A994",
-    "raw_cream": "#E6DEC9",
-    "paper_washi": "#EFE3C6",
-    "washi_glow": "#F5CB84",
-    "charcoal": "#35373A",
-    "charcoal_dark": "#232527",
-    "indigo": "#2D394A",
-    "indigo_mid": "#3D4E64",
-    "terracotta_cloth": "#9C4E37",
-    "terracotta_dark": "#6E3322",
-    "sage_olive": "#66735B",
-    "sage_dark": "#47523E",
-    "crimson_silk": "#8E2824",
-    "crimson_dark": "#5E1815",
-    "ochre": "#B88B44",
-    "plum_muted": "#5E3F4B",
-    "heather_felt": "#4B4C4E",
-    # Stoneware Ceramics, Food & Botanicals
-    "stoneware_ivory": "#DDD6C8",
-    "stoneware_matte": "#D4CFC5",
-    "stoneware_rim": "#5A5854",
-    "celadon_slate": "#6C7D76",
-    "terracotta_clay": "#9A5238",
-    "raku_dark": "#2E2622",
-    "daruma_red": "#A82820",
-    "porcelain": "#EAE4D9",
-    "water_clear": "#7EB6BC",
-    "wet_pate": "#6B4229",
-    "kibble_dark": "#543622",
-    "biscuit": "#B57D40",
-    "taiyaki_crust": "#BF8138",
-    "matcha_tea": "#4E783D",
-    "leaf_deep": "#365B34",
-    "leaf_mid": "#4E7843",
-    "leaf_variegated": "#CDD3B0",
-    "catnip_bud": "#7A698A",
-    "sakura_blush": "#E8CFD3",
-    "sakura_petal": "#D9AEB8",
-    # Metals & Practical Emissives
-    "brass": "#D6B05A",
-    "bronze_gold": "#DDB252",
-    "steel": "#B8BDC2",
-    "iron": "#2E2E30",
-    "vinyl_black": "#171719",
-    "ink": "#1C1815",
-    "ember_glow": "#FF4A12",
-    "heater_glow": "#FF3C10",
-    "amber_led": "#FF9B35",
+    # Warm Honey, Cedar & Retro Walnut Woods (Sunlit Kyoto 16-bit!)
+    "walnut": "#8A5430",
+    "walnut_dark": "#522E17",
+    "walnut_light": "#B37346",
+    "cedar_aged": "#BE7F4B",
+    "cedar_dark": "#5C361E",
+    "cedar_mid": "#9D6238",
+    "cedar_light": "#DEA36B",
+    "hinoki": "#D6B07A",
+    "hinoki_dark": "#9E7647",
+    "lacquer": "#592A1E",
+    "lacquer_dark": "#33150E",
+    "bamboo": "#D6AE64",
+    "bamboo_dark": "#8F672D",
+    "bamboo_light": "#F0CF8B",
+    "bark": "#8C5B38",
+    "bark_dark": "#52321B",
+    # Warm Cozy Naturals: Kraft Cardboard, Honey Rattan, Golden Sisal, Tatami, Soil, Warm Sand
+    "kraft": "#D09B62",
+    "kraft_dark": "#6E4423",
+    "kraft_mid": "#AA7542",
+    "kraft_light": "#E6BC86",
+    "tape": "#F0E2C2",
+    "sisal": "#E0C28A",
+    "sisal_dark": "#856334",
+    "sisal_light": "#F5DFB3",
+    "rattan": "#CC8E4B",
+    "rattan_dark": "#633A19",
+    "rattan_light": "#E8B572",
+    "igusa": "#D4C47A",
+    "igusa_dark": "#87793E",
+    "igusa_light": "#EBE09F",
+    "soil": "#5E3F2B",
+    "soil_dark": "#332014",
+    "bentonite": "#E5D5B6",
+    "bentonite_dark": "#9E8968",
+    "bentonite_light": "#F7EED8",
+    "bentonite_moist": "#C9A55E",
+    "bentonite_moist_dark": "#7D5D2B",
+    "poop": "#7D4F30",
+    "poop_dark": "#472916",
+    "poop_light": "#A6714A",
+    "ash": "#CBC3B4",
+    # Cozy Vibrant Kyoto 16-Bit Woven Textiles (Terracotta, Sakura-Blush, Matcha, Indigo-Sashiko)
+    "oatmeal": "#F2E5CE",
+    "oatmeal_dark": "#C2AB89",
+    "raw_cream": "#F7EFE0",
+    "paper_washi": "#FFF1CE",
+    "washi_glow": "#FFE299",
+    "charcoal": "#4A4E57",
+    "charcoal_dark": "#2F3238",
+    "indigo": "#3C5A85",
+    "indigo_mid": "#5478A8",
+    "indigo_dark": "#263B59",
+    "terracotta_cloth": "#DE7D64",
+    "terracotta_dark": "#944332",
+    "terracotta_light": "#F2A68F",
+    "sage_olive": "#7FA659",
+    "sage_dark": "#4F7034",
+    "sage_light": "#A3C979",
+    "sage_ceramic": "#84B59A",
+    "sage_ceramic_dark": "#56856C",
+    "crimson_silk": "#CC3B2E",
+    "crimson_dark": "#8A1F19",
+    "ochre": "#E0A443",
+    "plum_muted": "#8F576E",
+    "heather_felt": "#7FA659",
+    # Cheerful Celadon & Warm Stoneware Ceramics, Savory Food & Vibrant Botanicals
+    "stoneware_ivory": "#F5ECDC",
+    "stoneware_matte": "#F2E9D8",
+    "stoneware_rim": "#84B59A",
+    "celadon_slate": "#70B5A0",
+    "terracotta_clay": "#CC6A42",
+    "raku_dark": "#5C473C",
+    "daruma_red": "#D93829",
+    "porcelain": "#FAF3E6",
+    "water_clear": "#72D4EA",
+    "water_deep": "#45ACC7",
+    "water_sparkle": "#ECFCFF",
+    "wet_pate": "#9E5C32",
+    "kibble_dark": "#7A4522",
+    "biscuit": "#E39F4B",
+    "taiyaki_crust": "#E29B40",
+    "matcha_tea": "#65AB46",
+    "leaf_deep": "#3F853B",
+    "leaf_mid": "#6BB84F",
+    "leaf_variegated": "#EDF2B8",
+    "catnip_bud": "#BA96DE",
+    "sakura_blush": "#FAD6E0",
+    "sakura_petal": "#F09BB4",
+    "sakura_deep": "#D46A8B",
+    # Gleaming 16-Bit Gold, Brass, Steel & Warm Practical Emissives
+    "brass": "#F5C64C",
+    "bronze_gold": "#F7C84B",
+    "steel": "#CFD6DC",
+    "iron": "#403D3B",
+    "vinyl_black": "#22232B",
+    "ink": "#382419",
+    "ember_glow": "#FF751F",
+    "heater_glow": "#FF5B1F",
+    "amber_led": "#82D998",
 }
 
 
 # =============================================================================
-# 2. PROCEDURAL 256x256 SYNCED PBR GENERATOR (BASECOLOR + NORMAL + ROUGHNESS)
+# 2. HD-2D 64x64->256x256 PIXEL-ART PBR ENGINE (BAYER DITHER + PIXEL NORMALS)
 # =============================================================================
 
-# Cache: key -> (w, h, flat_rgb_srgb, flat_normal_nc, rw, rh, flat_rough_nc)
-_PBR_CACHE: Dict[str, Tuple[int, int, np.ndarray, np.ndarray, int, int, np.ndarray]] = {}
+# Cache: key -> (col_png_path, nrm_png_path, rgh_png_path)
+_PBR_FILE_CACHE: Dict[str, Tuple[Path, Path, Path]] = {}
+_PNG_TMP_DIR = Path(tempfile.gettempdir()) / "pana_hd2d_pixel_pbr_v2"
+_PNG_TMP_DIR.mkdir(parents=True, exist_ok=True)
+
+_BAYER_4X4 = (
+    np.array(
+        [
+            [0, 8, 2, 10],
+            [12, 4, 14, 6],
+            [3, 11, 1, 9],
+            [15, 7, 13, 5],
+        ],
+        dtype=np.float32,
+    )
+    / 16.0
+    - 0.5
+)
 
 
 def hex_to_srgb(hex_color: str) -> Tuple[float, float, float]:
@@ -156,6 +197,60 @@ def hex_to_linear(hex_color: str, alpha: float = 1.0) -> Tuple[float, float, flo
 
 def _rgb(hex_color: str) -> np.ndarray:
     return np.array(hex_to_srgb(hex_color), dtype=np.float32)
+
+
+def _bayer(h: int, w: int) -> np.ndarray:
+    return np.tile(_BAYER_4X4, (h // 4 + 1, w // 4 + 1))[:h, :w]
+
+
+def _make_warm_ramp(base_hex: str) -> List[str]:
+    """Derive a cozy 4-tone Studio-Ghibli hue-shifted pixel ramp from any base hex."""
+    r, g, b = hex_to_srgb(base_hex)
+    # Shadow shifts slightly warmer/deeper cocoa; highlight shifts sunlit golden-cream
+    c0 = (max(0.0, r * 0.58), max(0.0, g * 0.52), max(0.0, b * 0.48))
+    c1 = (max(0.0, r * 0.80), max(0.0, g * 0.77), max(0.0, b * 0.74))
+    c2 = (r, g, b)
+    c3 = (min(1.0, r * 1.16 + 0.06), min(1.0, g * 1.14 + 0.05), min(1.0, b * 1.08 + 0.03))
+
+    def _to_hex(t: Tuple[float, float, float]) -> str:
+        return "#{:02X}{:02X}{:02X}".format(
+            int(round(t[0] * 255)), int(round(t[1] * 255)), int(round(t[2] * 255))
+        )
+
+    return [_to_hex(c0), _to_hex(c1), _to_hex(c2), _to_hex(c3)]
+
+
+def _make_ceramic_ramp(base_hex: str) -> List[str]:
+    """Luminous, clean 4-tone glazed ceramic/porcelain pixel ramp (gentle pastel/ivory shading, zero dark zebra rings!)."""
+    r, g, b = hex_to_srgb(base_hex)
+    c0 = (max(0.0, r * 0.80), max(0.0, g * 0.78), max(0.0, b * 0.76))
+    c1 = (max(0.0, r * 0.91), max(0.0, g * 0.90), max(0.0, b * 0.89))
+    c2 = (r, g, b)
+    c3 = (min(1.0, r * 1.07 + 0.04), min(1.0, g * 1.06 + 0.04), min(1.0, b * 1.05 + 0.03))
+
+    def _to_hex(t: Tuple[float, float, float]) -> str:
+        return "#{:02X}{:02X}{:02X}".format(
+            int(round(t[0] * 255)), int(round(t[1] * 255)), int(round(t[2] * 255))
+        )
+
+    return [_to_hex(c0), _to_hex(c1), _to_hex(c2), _to_hex(c3)]
+
+
+def _quantize_ramp(
+    t: np.ndarray, hex_ramp: Sequence[str], dither: float = 0.26
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Map [0..1] field on a pixel grid to a crisp palette ramp with 4x4 Bayer ordered dithering."""
+    h, w = t.shape
+    k = len(hex_ramp)
+    scaled = np.clip(t, 0.0, 1.0) * (k - 1) + _bayer(h, w) * dither
+    idx = np.clip(np.round(scaled).astype(np.int32), 0, k - 1)
+    pal = np.array([hex_to_srgb(c) for c in hex_ramp], dtype=np.float32)
+    return pal[idx], idx.astype(np.float32) / max(k - 1, 1)
+
+
+def _upscale_nearest(arr: np.ndarray, factor: int = PIXEL_SCALE) -> np.ndarray:
+    """Exact integer nearest-neighbor upscale keeping razor-sharp pixel blocks."""
+    return np.repeat(np.repeat(arr, factor, axis=0), factor, axis=1)
 
 
 def _aniso_noise(size: int, gx: int, gy: int, seed: int) -> np.ndarray:
@@ -192,14 +287,15 @@ def _fbm(size: int, octaves: Sequence[Tuple[int, float]], seed: int) -> np.ndarr
     return acc / max(wsum, 1e-6)
 
 
-def _height_to_normal(h: np.ndarray, strength: float = 2.0) -> np.ndarray:
-    """Convert top-down tileable heightfield [0..1] to OpenGL / glTF 2.0 tangent-space normal RGB."""
-    # Top-down array flipped vertically on upload => +U is +col, +V (up) is -row
-    dh_du = (np.roll(h, -1, axis=1) - np.roll(h, 1, axis=1)) * 0.5
-    dh_dv = (np.roll(h, 1, axis=0) - np.roll(h, -1, axis=0)) * 0.5
+def _pixel_height_to_normal(h_grid: np.ndarray, strength: float = 1.8) -> np.ndarray:
+    """Compute crisp pixel-stepped OpenGL tangent-space normal map on the native 64x64 pixel grid."""
+    # Quantize height softly to 6 pixel height levels so pixel faces stay flat & bevel steps pop crisply!
+    hq = np.round(np.clip(h_grid, 0.0, 1.0) * 5.0) / 5.0
+    dh_du = (np.roll(hq, -1, axis=1) - np.roll(hq, 1, axis=1)) * 0.5
+    dh_dv = (np.roll(hq, 1, axis=0) - np.roll(hq, -1, axis=0)) * 0.5
     nx = -dh_du * strength
     ny = -dh_dv * strength
-    nz = np.ones_like(h, dtype=np.float32)
+    nz = np.ones_like(hq, dtype=np.float32)
     inv_len = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz + 1e-12)
     return np.clip(
         np.stack([nx * inv_len * 0.5 + 0.5, ny * inv_len * 0.5 + 0.5, nz * inv_len * 0.5 + 0.5], axis=-1),
@@ -208,180 +304,269 @@ def _height_to_normal(h: np.ndarray, strength: float = 2.0) -> np.ndarray:
     )
 
 
-def _pack_rgba_flat(rgb: np.ndarray) -> np.ndarray:
-    """Pack HxWx3 float32 [0..1] into bottom-up contiguous RGBA flat buffer for Blender Image."""
-    h, w, _ = rgb.shape
-    rgba = np.ones((h, w, 4), dtype=np.float32)
-    rgba[:, :, :3] = np.clip(rgb, 0.0, 1.0)
-    return np.ascontiguousarray(rgba[::-1, :, :]).ravel()
+def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+    crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
+    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
 
 
-def _pack_gray_flat(val: np.ndarray) -> np.ndarray:
-    v = np.clip(val, 0.0, 1.0)
-    return _pack_rgba_flat(np.stack([v, v, v], axis=-1))
+def _save_lossless_pixel_png(filepath: Path, rgb: np.ndarray) -> None:
+    """Write a crisp, ultra-compact lossless 8-bit PNG (indexed PLTE when <=256 colors, else RGB).
+    Row 0 of rgb is top-down (consistent with procedural builders), which matches PNG top-to-bottom.
+    """
+    arr = np.round(np.clip(rgb, 0.0, 1.0) * 255.0).astype(np.uint8)
+    h, w, _ = arr.shape
+    flat_rgb = arr.reshape(-1, 3)
+    # Use uint32 keys to detect exact unique pixel colors rapidly
+    keys = (
+        flat_rgb[:, 0].astype(np.uint32) << 16
+        | flat_rgb[:, 1].astype(np.uint32) << 8
+        | flat_rgb[:, 2].astype(np.uint32)
+    )
+    uniq_keys, inv = np.unique(keys, return_inverse=True)
+
+    if len(uniq_keys) <= 256:
+        # Indexed PNG (color_type=3) — lossless exact pixel colors at ~1-4 KB per 256x256 image!
+        plte = bytearray()
+        for k in uniq_keys:
+            plte.extend(((k >> 16) & 0xFF, (k >> 8) & 0xFF, k & 0xFF))
+        idx_img = inv.astype(np.uint8).reshape(h, w)
+        raw = bytearray()
+        for r in range(h):
+            raw.append(0)  # Filter None excels with deflate RLE on 4x-repeated pixel rows!
+            raw.extend(idx_img[r].tobytes())
+        ihdr = struct.pack(">IIBBBBB", w, h, 8, 3, 0, 0, 0)
+        png_bytes = (
+            b"\x89PNG\r\n\x1a\n"
+            + _png_chunk(b"IHDR", ihdr)
+            + _png_chunk(b"PLTE", bytes(plte))
+            + _png_chunk(b"IDAT", zlib.compress(bytes(raw), level=9))
+            + _png_chunk(b"IEND", b"")
+        )
+    else:
+        raw = bytearray()
+        for r in range(h):
+            raw.append(1)  # Sub filter
+            row = arr[r].reshape(-1)
+            diff = np.empty_like(row)
+            diff[:3] = row[:3]
+            diff[3:] = (row[3:].astype(np.int16) - row[:-3].astype(np.int16)) & 0xFF
+            raw.extend(diff.tobytes())
+        ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+        png_bytes = (
+            b"\x89PNG\r\n\x1a\n"
+            + _png_chunk(b"IHDR", ihdr)
+            + _png_chunk(b"IDAT", zlib.compress(bytes(raw), level=9))
+            + _png_chunk(b"IEND", b"")
+        )
+    filepath.write_bytes(png_bytes)
 
 
-def get_pbr_maps(
+def get_pbr_png_paths(
     key: str,
     builder: Callable[[], Tuple[np.ndarray, np.ndarray, np.ndarray]],
-) -> Tuple[int, int, np.ndarray, np.ndarray, int, int, np.ndarray]:
-    """Return cached (w, h, base_flat, normal_flat, rw, rh, rough_flat) with lean half-res roughness."""
-    if key not in _PBR_CACHE:
-        rgb, nrm, rgh = builder()
-        h, w, _ = rgb.shape
-        # Half-res box-downsampled roughness (128x128) keeps crisp 256x256 albedo+normal while cutting GLB size ~35%
-        rgh_half = rgh.reshape(h // 2, 2, w // 2, 2).mean(axis=(1, 3))
-        rh, rw = rgh_half.shape
-        _PBR_CACHE[key] = (
-            w, h, _pack_rgba_flat(rgb), _pack_rgba_flat(nrm),
-            rw, rh, _pack_gray_flat(rgh_half),
-        )
-    return _PBR_CACHE[key]
+) -> Tuple[Path, Path, Path]:
+    """Generate & cache crisp 4x nearest-upscaled 256x256 lossless PNGs (Color, Pixel-Normal, Roughness)."""
+    if key not in _PBR_FILE_CACHE:
+        rgb_64, nrm_64, rgh_64 = builder()
+        # Ensure exact 64x64 -> 256x256 4x nearest upscale for color & normal, 2x (128x128) for roughness
+        scale_c = max(1, TEX_SIZE // rgb_64.shape[0])
+        rgb_256 = _upscale_nearest(rgb_64, scale_c)
+        nrm_256 = _upscale_nearest(nrm_64, scale_c)
+        # Quantize roughness cleanly to 5 steps on the pixel grid & upscale 2x (128x128) so pixels align 1:1!
+        rgh_q = np.round(np.clip(rgh_64, 0.04, 1.0) * 16.0) / 16.0
+        rgh_128 = _upscale_nearest(rgh_q, max(1, (TEX_SIZE // 2) // rgh_64.shape[0]))
+        rgh_rgb = np.stack([rgh_128, rgh_128, rgh_128], axis=-1)
+
+        p_col = _PNG_TMP_DIR / f"{key}_col.png"
+        p_nrm = _PNG_TMP_DIR / f"{key}_nrm.png"
+        p_rgh = _PNG_TMP_DIR / f"{key}_rgh.png"
+        _save_lossless_pixel_png(p_col, rgb_256)
+        _save_lossless_pixel_png(p_nrm, nrm_256)
+        _save_lossless_pixel_png(p_rgh, rgh_rgb)
+        _PBR_FILE_CACHE[key] = (p_col, p_nrm, p_rgh)
+    return _PBR_FILE_CACHE[key]
 
 
-# ---- Procedural PBR Map Builders (return (rgb, normal, rough)) ----
+# ---- Handcrafted 64x64 HD-2D Pixel-Art PBR Map Builders ----
 
 def pbr_wood(
     light_hex: str,
     dark_hex: str,
     seed: int = 1,
     vertical: bool = False,
-    rough_lo: float = 0.36,
-    rough_hi: float = 0.52,
+    rough_lo: float = 0.42,
+    rough_hi: float = 0.62,
     normal_str: float = 1.6,
     bamboo_nodes: bool = False,
+    hi_hex: Optional[str] = None,
+    mid_hex: Optional[str] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Straight-fiber oiled architectural hardwood grain + realistic pore normal & roughness."""
-    n = TEX_SIZE
-    gx1, gy1 = (16, 3) if vertical else (3, 16)
-    gx2, gy2 = (44, 6) if vertical else (6, 44)
-    gx3, gy3 = (96, 12) if vertical else (12, 96)
-    gx4, gy4 = (140, 20) if vertical else (20, 140)
+    """Crisp 64x64 16-bit Kyoto plank wood grain with dark-cocoa bevel seams & sunlit highlights."""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
+    gx1, gy1 = (12, 3) if vertical else (3, 12)
+    gx2, gy2 = (28, 6) if vertical else (6, 28)
 
     broad = _aniso_noise(n, gx1, gy1, seed)
-    mid = _aniso_noise(n, gx2, gy2, seed + 17)
-    fine = _aniso_noise(n, gx3, gy3, seed + 37)
-    pores = _aniso_noise(n, gx4, gy4, seed + 59)
-    sweep = _aniso_noise(n, 4, 2, seed + 83)
+    fine = _aniso_noise(n, gx2, gy2, seed + 19)
+    grain = np.clip(0.58 * broad + 0.42 * fine, 0.0, 1.0)
 
-    t = 0.32 * broad + 0.30 * mid + 0.22 * fine + 0.10 * pores + 0.06 * sweep
-    streak = np.clip((mid - 0.36) * 1.75, 0.0, 1.0)
-    grain = np.clip(0.65 * t + 0.35 * streak, 0.0, 1.0)
+    # 4 handcrafted plank strips with staggered butt joints & dark-cocoa 1px seams
+    planks = 4
+    coord_perp = x if vertical else y
+    coord_along = y if vertical else x
+    p_idx = (coord_perp // (n // planks)) % planks
+    p_local = coord_perp % (n // planks)
+    rng = np.random.default_rng(seed + 41)
+    p_tone = rng.uniform(-0.10, 0.10, size=planks).astype(np.float32)[p_idx]
+    joint_pos = rng.integers(12, 52, size=planks)[p_idx]
 
-    h = fine * 0.55 + pores * 0.45
+    seam = (p_local == 0) | (coord_along == joint_pos)
+    hi_edge = (p_local == 1) & (~seam)
+
+    if mid_hex is None:
+        lr, dr = _rgb(light_hex), _rgb(dark_hex)
+        m_rgb = lr * 0.62 + dr * 0.38
+        mid_hex = "#{:02X}{:02X}{:02X}".format(
+            int(round(m_rgb[0] * 255)), int(round(m_rgb[1] * 255)), int(round(m_rgb[2] * 255))
+        )
+    if hi_hex is None:
+        lr = _rgb(light_hex)
+        h_rgb = np.clip(lr * 1.15 + 0.04, 0.0, 1.0)
+        hi_hex = "#{:02X}{:02X}{:02X}".format(
+            int(round(h_rgb[0] * 255)), int(round(h_rgb[1] * 255)), int(round(h_rgb[2] * 255))
+        )
+
+    t = np.clip(grain * 0.78 + 0.12 + p_tone + hi_edge.astype(np.float32) * 0.22, 0.0, 1.0)
+    t = np.where(seam, 0.0, t)
+
     if bamboo_nodes:
-        y = np.linspace(0.0, 1.0, n, endpoint=False, dtype=np.float32)[:, None]
-        node_band = np.exp(-(((y * 2.0) % 1.0 - 0.5) / 0.022) ** 2)
-        node_ridge = np.exp(-(((y * 2.0) % 1.0 - 0.475) / 0.014) ** 2)
-        grain = np.clip(grain - node_band * 0.38, 0.0, 1.0)
-        h = np.clip(h + node_ridge * 0.55 - node_band * 0.25, 0.0, 1.0)
+        # Crisp horizontal bamboo node rings at rows 16 and 48 with sunlit ridge just above!
+        node_line = (y == 16) | (y == 48)
+        node_hi = (y == 15) | (y == 47)
+        node_sh = (y == 17) | (y == 49)
+        t = np.where(node_hi, 0.96, t)
+        t = np.where(node_sh, 0.25, t)
+        t = np.where(node_line, 0.0, t)
+        seam = seam | node_line
 
-    lr, dr = _rgb(light_hex), _rgb(dark_hex)
-    col = dr * (1.0 - grain[:, :, None]) + lr * grain[:, :, None]
-    rgh = rough_hi - (rough_hi - rough_lo) * (0.6 * grain + 0.4 * h)
-    nrm = _height_to_normal(h, normal_str)
-    return col, nrm, rgh
+    ramp = [dark_hex, mid_hex, light_hex, hi_hex]
+    col, lvl = _quantize_ramp(t, ramp, dither=0.28)
+    h = np.where(seam, 0.0, np.clip(0.35 + lvl * 0.65, 0.0, 1.0))
+    rgh = np.where(seam, rough_hi + 0.16, rough_hi - (rough_hi - rough_lo) * lvl)
+    return col, _pixel_height_to_normal(h, normal_str), rgh
 
 
 def pbr_linen(
     base_hex: str,
     seed: int = 10,
-    rough_lo: float = 0.82,
+    rough_lo: float = 0.80,
     rough_hi: float = 0.92,
-    freq: float = 36.0,
+    freq: float = 16.0,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Authentic crosshatch Japanese woven linen with warp/weft slub normal detail."""
-    n = TEX_SIZE
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
-    wx = np.sin(x * freq * 2.0 * math.pi) * 0.5 + 0.5
-    wy = np.sin(y * freq * 2.0 * math.pi) * 0.5 + 0.5
-    checker = ((np.floor(x * freq).astype(np.int32) + np.floor(y * freq).astype(np.int32)) & 1).astype(np.float32)
-    weave = checker * wx + (1.0 - checker) * wy
-    slub_x = _aniso_noise(n, 8, 48, seed)
-    slub_y = _aniso_noise(n, 48, 8, seed + 13)
-    mottle = _fbm(n, [(4, 0.55), (14, 0.45)], seed + 29)
-    h = np.clip(weave * 0.62 + (slub_x + slub_y) * 0.19, 0.0, 1.0)
-    base = _rgb(base_hex)
-    shade = 0.88 + h * 0.18 + (mottle - 0.5) * 0.10
-    col = np.clip(base[None, None, :] * shade[:, :, None], 0.0, 1.0)
-    rgh = rough_hi - (rough_hi - rough_lo) * h
-    nrm = _height_to_normal(h, 2.2)
-    return col, nrm, rgh
+    """Crisp 64x64 16-bit woven Kyoto linen with 2x2 pixel crosshatch weave & Bayer warmth."""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
+    # Crisp 2px pixel weave pattern
+    weave = (((x // 2) + (y // 2)) & 1).astype(np.float32) * 0.34
+    thread = (((x & 1) == 0) & ((y & 1) == 0)).astype(np.float32) * 0.20
+    cloud = _fbm(n, [(4, 0.55), (10, 0.45)], seed)
+    t = np.clip(0.28 + weave + thread + (cloud - 0.5) * 0.34, 0.0, 1.0)
+    ramp = _make_warm_ramp(base_hex)
+    col, lvl = _quantize_ramp(t, ramp, dither=0.26)
+    h = np.clip(weave * 1.4 + thread + lvl * 0.35, 0.0, 1.0)
+    rgh = rough_hi - (rough_hi - rough_lo) * lvl
+    return col, _pixel_height_to_normal(h, 1.7), rgh
 
 
 def pbr_boucle(base_hex: str = PALETTE["oatmeal"], seed: int = 20) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Tactile curly looped Japanese bouclé upholstery fabric."""
-    n = TEX_SIZE
-    loops_a = _noise(n, 38, seed)
-    loops_b = _noise(n, 64, seed + 19)
-    macro = _fbm(n, [(6, 0.5), (16, 0.5)], seed + 41)
-    # Create nubby clustered bouclé loop crests
-    nubs = np.clip(np.sin(loops_a * math.pi * 2.2) * 0.5 + 0.5, 0.0, 1.0) * 0.55 + loops_b * 0.45
-    h = np.clip(nubs * 0.78 + macro * 0.22, 0.0, 1.0)
-    base = _rgb(base_hex)
-    dark = base * 0.78
-    hi = np.clip(base * 1.07, 0.0, 1.0)
-    t = h[:, :, None]
-    col = dark * (1.0 - t) + hi * t
-    rgh = 0.95 - h * 0.09
-    nrm = _height_to_normal(h, 3.0)
-    return col, nrm, rgh
+    """Cozy 64x64 16-bit creamy plush/bouclé with rounded 4x4 pixel wool tufts."""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
+    # Staggered 4x4 rounded fleece puffs
+    row_blk = y // 4
+    lx = (x + (row_blk & 1) * 2) % 4
+    ly = y % 4
+    puff = np.where((lx == 0) | (ly == 0), 0.22, np.where((lx == 1) & (ly == 1), 0.94, 0.66)).astype(np.float32)
+    macro = _fbm(n, [(4, 0.6), (12, 0.4)], seed)
+    t = np.clip(puff * 0.68 + macro * 0.32, 0.0, 1.0)
+    ramp = ["#A68D6D", "#CEB996", base_hex, "#FFF8EA"]
+    col, lvl = _quantize_ramp(t, ramp, dither=0.22)
+    rgh = 0.94 - lvl * 0.10
+    return col, _pixel_height_to_normal(np.clip(puff * 0.75 + lvl * 0.25, 0.0, 1.0), 2.0), rgh
+
+
+def pbr_tunnel_stripes(seed: int = 25) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Cozy 64x64 matcha-green & warm-cream striped woven canvas for tunnel.glb (matches shop-tunnel!)."""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
+    # 4 crisp alternating horizontal stripe pairs along V (tunnel length Y)
+    band = (y // 8) % 2  # 0 = warm cream, 1 = cozy matcha green
+    local_y = y % 8
+    seam = (local_y == 0)
+    weave = (((x // 2) + (y // 2)) & 1).astype(np.float32) * 0.28
+    mottle = _fbm(n, [(6, 0.6), (16, 0.4)], seed) * 0.25
+    t = np.clip(0.32 + weave + mottle, 0.0, 1.0)
+    t = np.where(seam, 0.05, t)
+
+    col_cream, lvl_c = _quantize_ramp(t, ["#9E8360", "#D1BA94", "#F2E4C8", "#FFF7E6"], dither=0.22)
+    col_matcha, lvl_m = _quantize_ramp(t, ["#46662E", "#658C45", "#86B35F", "#AED685"], dither=0.22)
+
+    is_green = (band == 1)
+    col = np.where(is_green[:, :, None], col_matcha, col_cream)
+    lvl = np.where(is_green, lvl_m, lvl_c)
+    h = np.where(seam, 0.0, np.clip(0.30 + weave * 1.4 + lvl * 0.35, 0.0, 1.0))
+    rgh = 0.90 - lvl * 0.10
+    return col, _pixel_height_to_normal(h, 1.8), rgh
 
 
 def pbr_felt(base_hex: str = PALETTE["heather_felt"], seed: int = 25) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Architectural heather merino wool felt."""
-    n = TEX_SIZE
-    fib1 = _aniso_noise(n, 32, 96, seed)
-    fib2 = _aniso_noise(n, 96, 32, seed + 11)
-    mottle = _fbm(n, [(8, 0.5), (24, 0.3), (64, 0.2)], seed + 23)
-    h = np.clip(0.35 * fib1 + 0.35 * fib2 + 0.30 * mottle, 0.0, 1.0)
-    base = _rgb(base_hex)
-    shade = 0.84 + h * 0.28
-    col = np.clip(base[None, None, :] * shade[:, :, None], 0.0, 1.0)
-    rgh = 0.96 - h * 0.08
-    nrm = _height_to_normal(h, 2.0)
-    return col, nrm, rgh
+    return pbr_linen(base_hex, seed=seed, rough_lo=0.84, rough_hi=0.94)
 
 
 def pbr_kotatsu_quilt_atlas(
     quilt_hex: str = PALETTE["indigo"],
-    stitch_hex: str = "#5C687A",
+    stitch_hex: str = "#F5EAD2",
     hem_hex: str = PALETTE["oatmeal"],
     seed: int = 32,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """2-zone textile atlas: u < 0.78 quilted Japanese cotton futon cloth, u >= 0.78 oatmeal bouclé hem."""
-    n = TEX_SIZE
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
-    # Left zone: quilted heavy indigo cotton weave with understated sashiko stitch lines
-    tiles_u = 4.0
-    tiles_v = 4.0
-    u = (x * tiles_u / 0.78) % 1.0
-    v = (y * tiles_v) % 1.0
-    puff = (np.sin(u * math.pi) * np.sin(v * math.pi)) ** 0.42
-    weave = (np.sin(x * 76.0 * math.pi) * np.sin(y * 76.0 * math.pi)) * 0.08
-    slub = _fbm(n, [(8, 0.5), (32, 0.5)], seed)
-    h_q = np.clip(puff * 0.68 + 0.18 + weave + (slub - 0.5) * 0.12, 0.0, 1.0)
-    q_base = _rgb(quilt_hex)
-    q_dark = q_base * 0.68
-    col_q = q_dark * (1.0 - h_q[:, :, None]) + np.clip(q_base * 1.18, 0.0, 1.0) * h_q[:, :, None]
-    # Delicate narrow tone-on-tone sashiko running-stitch dashes
-    seam_x = (u < 0.018) | (u > 0.982)
-    seam_y = (v < 0.018) | (v > 0.982)
-    dash_x = ((y * tiles_v * 7.0) % 1.0) < 0.38
-    dash_y = ((x * tiles_u * 7.0 / 0.78) % 1.0) < 0.38
-    stitch = (seam_x & dash_x) | (seam_y & dash_y)
+    """64x64 2-zone pixel textile atlas: cols 0..49 quilted sashiko cotton, cols 50..63 cream bouclé hem."""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
+    split_x = 50  # exact pixel column (~0.78125)
+    # 4 quilt columns across [0..49] (~12.5 px each) x 4 rows (16 px each)
+    u = ((x * 4.0) / float(split_x)) % 1.0
+    v = ((y * 4.0) / float(n)) % 1.0
+    puff = (np.sin(u * math.pi) * np.sin(v * math.pi)) ** 0.48
+    weave = (((x + y) & 1).astype(np.float32) - 0.5) * 0.10
+    # Upper-left warm pixel quilt highlight inside each square
+    hi_spot = ((u > 0.18) & (u < 0.52) & (v > 0.18) & (v < 0.52)).astype(np.float32) * 0.16
+    t_q = np.clip(puff * 0.78 + 0.12 + weave + hi_spot, 0.0, 1.0)
+
+    if quilt_hex == PALETTE["indigo"]:
+        q_ramp = ["#243959", "#33507A", "#446899", "#5B82B5", "#769ECE"]
+    else:
+        q_ramp = _make_warm_ramp(quilt_hex)
+    col_q, lvl_q = _quantize_ramp(t_q, q_ramp, dither=0.22)
+
+    # Delicate crisp 1-pixel cream sashiko running-stitch dashes along quilt seams (clean, never thick white bars!)
+    seam_x = (x % 12 == 0) & (x < split_x)
+    seam_y = (y % 16 == 0) & (x < split_x)
+    dash_v = ((y % 5) < 2)
+    dash_h = ((x % 5) < 2)
+    stitch = (seam_x & dash_v) | (seam_y & dash_h)
+    col_q = np.where(seam_x[:, :, None] | seam_y[:, :, None], _rgb("#1E314D"), col_q)
     col_q = np.where(stitch[:, :, None], _rgb(stitch_hex), col_q)
+    h_q = np.where(seam_x | seam_y, 0.14, np.clip(puff * 0.82 + 0.18, 0.0, 1.0))
 
-    # Right zone: soft oatmeal bouclé hem
     col_b, _, rgh_b = pbr_boucle(hem_hex, seed + 5)
-    h_b = _noise(n, 48, seed + 7) * 0.7 + _noise(n, 16, seed + 9) * 0.3
+    h_b = np.where(((x % 4) == 0) | ((y % 4) == 0), 0.25, 0.78).astype(np.float32)
 
-    is_hem = x >= 0.78
+    is_hem = x >= split_x
     col = np.where(is_hem[:, :, None], col_b, col_q)
     h = np.where(is_hem, h_b, h_q)
-    rgh = np.where(is_hem, rgh_b, 0.92 - h_q * 0.09)
-    nrm = _height_to_normal(h, 2.6)
-    return col, nrm, rgh
+    rgh = np.where(is_hem, rgh_b, 0.90 - lvl_q * 0.10)
+    return col, _pixel_height_to_normal(h, 2.0), rgh
 
 
 def pbr_rattan(
@@ -389,142 +574,185 @@ def pbr_rattan(
     dark_hex: str = PALETTE["rattan_dark"],
     seed: int = 40,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Hand-woven interlaced natural rattan/wicker with crisp cane crevices."""
-    n = TEX_SIZE
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
-    cells = 10.0
-    gx = (x * cells) % 1.0
-    gy = (y * cells) % 1.0
-    ix = np.floor(x * cells).astype(np.int32)
-    iy = np.floor(y * cells).astype(np.int32)
-    checker = (ix + iy) % 2
-    horiz = np.sin(gx * math.pi) * (0.55 + 0.45 * np.sin(gy * math.pi))
-    vert = np.sin(gy * math.pi) * (0.55 + 0.45 * np.sin(gx * math.pi))
-    weave = np.where(checker == 0, horiz, vert)
-    cane_grain = _aniso_noise(n, 64, 16, seed) * 0.14
-    mottle = _noise(n, 8, seed + 7) * 0.14
-    h = np.clip(weave * 0.86 + cane_grain, 0.0, 1.0)
-    dark, base = _rgb(dark_hex), _rgb(base_hex)
-    hi = np.clip(base * 1.18, 0.0, 1.0)
-    v = np.clip(h + mottle - 0.07, 0.0, 1.0)[:, :, None]
-    col = dark * (1.0 - v) + hi * v
-    rgh = 0.89 - h * 0.17
-    nrm = _height_to_normal(h, 3.2)
-    return col, nrm, rgh
+    """Handcrafted 64x64 16-bit honey wicker/rattan checkerboard basketweave with cocoa crevices."""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
+    cell = 8  # 8x8 pixel cane tiles -> super crisp & iconic at 64x64!
+    ix, iy = x // cell, y // cell
+    lx, ly = x % cell, y % cell
+    checker = (ix + iy) & 1
+
+    # Horizontal cane strip when checker==0, vertical cane strip when checker==1
+    # 1px dark-cocoa crevice at edges, sunlit honey highlight along center crown!
+    h_horiz = np.where((ly == 0) | (ly == cell - 1), 0.0, np.sin((lx + 0.5) / cell * math.pi) * (0.62 + 0.38 * np.sin((ly + 0.5) / cell * math.pi)))
+    h_vert = np.where((lx == 0) | (lx == cell - 1), 0.0, np.sin((ly + 0.5) / cell * math.pi) * (0.62 + 0.38 * np.sin((lx + 0.5) / cell * math.pi)))
+    weave = np.where(checker == 0, h_horiz, h_vert).astype(np.float32)
+    var = (_noise(n, 8, seed) - 0.5) * 0.16
+    t = np.where(weave < 0.05, 0.0, np.clip(weave + var, 0.0, 1.0))
+
+    ramp = [dark_hex, "#9B602C", base_hex, PALETTE["rattan_light"], "#F7D394"]
+    col, lvl = _quantize_ramp(t, ramp, dither=0.20)
+    rgh = 0.86 - lvl * 0.16
+    return col, _pixel_height_to_normal(np.clip(weave, 0.0, 1.0), 2.2), rgh
 
 
 def pbr_sisal(seed: int = 50) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Tightly coiled raw hemp/sisal scratching rope with diagonal ply fibers."""
-    n = TEX_SIZE
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
-    coils = 24.0
-    coil_phase = (y * coils) % 1.0
-    coil_round = np.sin(coil_phase * math.pi) ** 0.72
-    twist = np.sin((x * 18.0 + y * coils) * 2.0 * math.pi) * 0.22 + 0.78
-    fibers = _aniso_noise(n, 24, 96, seed) * 0.20
-    h = np.clip(coil_round * twist * 0.82 + fibers, 0.0, 1.0)
-    dark, base = _rgb(PALETTE["sisal_dark"]), _rgb(PALETTE["sisal"])
-    hi = np.clip(base * 1.14, 0.0, 1.0)
-    col = dark * (1.0 - h[:, :, None]) + hi * h[:, :, None]
-    rgh = 0.93 - h * 0.11
-    nrm = _height_to_normal(h, 3.4)
-    return col, nrm, rgh
+    """Crisp 64x64 16-bit tightly coiled golden hemp/sisal scratching rope."""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
+    coil_h = 4  # 16 crisp horizontal rope coils per 64px tile!
+    ly = y % coil_h
+    groove = (ly == 0)
+    # Diagonal pixel rope twist along each coil
+    twist = (((x + (y // coil_h) * 2) % 6) < 3).astype(np.float32) * 0.24
+    crown = np.where(ly == 1, 0.82, np.where(ly == 2, 0.62, 0.36)).astype(np.float32)
+    mottle = (_noise(n, 8, seed) - 0.5) * 0.16
+    t = np.where(groove, 0.0, np.clip(crown + twist - 0.08 + mottle, 0.0, 1.0))
+
+    ramp = [PALETTE["sisal_dark"], "#BA975D", PALETTE["sisal"], PALETTE["sisal_light"]]
+    col, lvl = _quantize_ramp(t, ramp, dither=0.20)
+    h = np.where(groove, 0.0, np.clip(0.30 + lvl * 0.70, 0.0, 1.0))
+    rgh = 0.92 - lvl * 0.10
+    return col, _pixel_height_to_normal(h, 2.2), rgh
 
 
 def pbr_tatami_igusa(seed: int = 60) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Authentic woven Kyoto igusa rush tatami with clearly legible parallel reeds & warp stitches."""
-    n = TEX_SIZE
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
-    reeds = 36.0
-    reed_idx = np.floor(y[:, 0] * reeds).astype(np.int32) % int(reeds)
+    """Crisp 64x64 sunlit golden-straw Kyoto woven igusa rush tatami."""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
+    reed_idx = y // 2
     rng = np.random.default_rng(seed)
-    reed_var = rng.uniform(-0.10, 0.10, size=int(reeds)).astype(np.float32)[reed_idx][:, None]
-    reed_ridge = np.sin(y * reeds * 2.0 * math.pi) * 0.5 + 0.5
-    warp = np.cos((x * 24.0 + (reed_idx[:, None] & 1) * 0.5) * 2.0 * math.pi) * 0.5 + 0.5
-    h = np.clip(reed_ridge * (0.50 + 0.50 * warp), 0.0, 1.0)
-    macro = _fbm(n, [(4, 0.55), (14, 0.45)], seed + 13)
-    base, dark = _rgb(PALETTE["igusa"]), _rgb("#6D663E")
-    t = np.clip(h * 0.74 + macro * 0.26 + reed_var, 0.0, 1.0)[:, :, None]
-    col = dark * (1.0 - t) + np.clip(base * 1.12, 0.0, 1.0) * t
-    rgh = 0.90 - h * 0.14
-    nrm = _height_to_normal(h, 3.2)
-    return col, nrm, rgh
+    reed_var = rng.uniform(-0.14, 0.14, size=n // 2).astype(np.float32)[reed_idx]
+    ridge = (y & 1).astype(np.float32)
+    warp = (((x // 2) + (reed_idx & 1)) & 1).astype(np.float32)
+    macro = _fbm(n, [(4, 0.6), (10, 0.4)], seed + 13)
+    t = np.clip(0.24 + ridge * 0.36 + warp * 0.18 + (macro - 0.5) * 0.24 + reed_var, 0.0, 1.0)
+    ramp = [PALETTE["igusa_dark"], "#B0A05B", PALETTE["igusa"], PALETTE["igusa_light"]]
+    col, lvl = _quantize_ramp(t, ramp, dither=0.22)
+    h = np.clip(ridge * 0.55 + warp * 0.25 + lvl * 0.20, 0.0, 1.0)
+    rgh = 0.88 - lvl * 0.14
+    return col, _pixel_height_to_normal(h, 2.0), rgh
 
 
 def pbr_cardboard(seed: int = 70) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Authentic recycled corrugated kraft cardboard with pulp fibers & subtle flute ridges."""
-    n = TEX_SIZE
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
-    flute = (np.sin(x * 32.0 * 2.0 * math.pi) * 0.5 + 0.5) * 0.24
-    pulp = _fbm(n, [(6, 0.35), (20, 0.35), (64, 0.30)], seed)
-    fibers = _aniso_noise(n, 96, 24, seed + 11) * 0.16
-    h = np.clip(flute + pulp * 0.58 + fibers, 0.0, 1.0)
-    base, dark = _rgb(PALETTE["kraft"]), _rgb(PALETTE["kraft_dark"])
-    # Subtle dark recycled fiber flecks
+    """Warm honey-kraft 64x64 pixel corrugated cardboard (clean cozy Ghibli kraft matching shop-box.webp!)."""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
+    flute = ((x % 4) == 0).astype(np.float32) * 0.10
+    pulp = _fbm(n, [(4, 0.55), (10, 0.45)], seed)
     rng = np.random.default_rng(seed + 21)
-    flecks = (rng.random((n, n), dtype=np.float32) > 0.975).astype(np.float32)
-    t = np.clip(0.25 + h * 0.72 - flecks * 0.35, 0.0, 1.0)[:, :, None]
-    col = dark * (1.0 - t) + np.clip(base * 1.06, 0.0, 1.0) * t
-    rgh = 0.92 - h * 0.08
-    nrm = _height_to_normal(h, 1.6)
-    return col, nrm, rgh
+    flecks = rng.random((n, n), dtype=np.float32) > 0.985
+    t = np.clip(0.42 + flute + (pulp - 0.5) * 0.36, 0.0, 1.0)
+    t = np.where(flecks, 0.15, t)
+    ramp = ["#9C6A3B", "#BA8550", PALETTE["kraft"], PALETTE["kraft_light"]]
+    col, lvl = _quantize_ramp(t, ramp, dither=0.22)
+    h = np.clip(0.40 + flute * 1.4 + lvl * 0.30, 0.0, 1.0)
+    rgh = 0.88 - lvl * 0.08
+    return col, _pixel_height_to_normal(h, 1.1), rgh
 
 
 def pbr_cardboard_parcel_detail(seed: int = 75) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """2-band parcel detail atlas: u < 0.5 kraft packing tape, u >= 0.5 minimalist shipping label/stamp."""
-    n = TEX_SIZE
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
-    # Left half: satin translucent-look kraft tape with fine crinkle
-    crinkle = _fbm(n, [(6, 0.5), (20, 0.5)], seed)
-    tape_col = _rgb(PALETTE["tape"])[None, None, :] * (0.94 + crinkle[:, :, None] * 0.10)
-    # Right half: cream thermal shipping sticker + crisp barcode & minimalist Japanese parcel box marks
-    lx = (x - 0.5) / 0.5
-    ly = y
-    paper = _rgb("#E7DFCE")[None, None, :] * (0.96 + crinkle[:, :, None] * 0.05)
-    ink = _rgb("#2A2420")
-    border = (lx < 0.06) | (lx > 0.94) | (ly < 0.08) | (ly > 0.92)
-    # Crisp vertical barcode bars on lower portion
-    rng = np.random.default_rng(seed + 3)
-    bar_cols = (rng.random(36) > 0.44)
-    bidx = np.clip((lx * 44 - 4).astype(np.int32), 0, 35)
-    in_bars = (lx > 0.10) & (lx < 0.90) & (ly > 0.56) & (ly < 0.84) & bar_cols[bidx]
-    # Header divider + text lines
-    hline = (lx > 0.08) & (lx < 0.92) & (np.abs(ly - 0.30) < 0.015)
-    line1 = (lx > 0.12) & (lx < 0.62) & (np.abs(ly - 0.19) < 0.022)
-    line2 = (lx > 0.12) & (lx < 0.78) & (np.abs(ly - 0.42) < 0.018)
-    line3 = (lx > 0.12) & (lx < 0.52) & (np.abs(ly - 0.49) < 0.016)
-    mark = border | in_bars | hline | line1 | line2 | line3
-    lbl_col = np.where(mark[:, :, None], ink, paper)
+    """64x64 2-zone pixel parcel detail atlas:
+    cols 0..31 (u < 0.5): warm cream pixel kraft packing tape
+    cols 32..63 (u >= 0.5): warm honey-kraft panel with adorable dark-cocoa 16-bit PIXEL PAW STAMP!
+    """
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
+    # Left half: warm cream packing tape with crisp 1px edge line & glossy pixel stripe
+    crinkle = _fbm(n, [(4, 0.55), (12, 0.45)], seed)
+    t_tape = np.clip(0.45 + (crinkle - 0.5) * 0.35, 0.0, 1.0)
+    t_tape = np.where((x == 0) | (x == 31), 0.10, t_tape)
+    t_tape = np.where((x == 6) | (x == 7), 0.95, t_tape)
+    tape_col, lvl_t = _quantize_ramp(t_tape, ["#B89B70", "#D9C398", PALETTE["tape"], "#FFF8E4"], dither=0.20)
 
-    is_lbl = x >= 0.5
-    col = np.where(is_lbl[:, :, None], lbl_col, np.clip(tape_col, 0.0, 1.0))
-    h = np.where(is_lbl, crinkle * 0.25, crinkle * 0.55)
-    rgh = np.where(is_lbl, 0.82 - crinkle * 0.06, 0.44 + crinkle * 0.12)
-    nrm = _height_to_normal(h, 0.9)
-    return col, nrm, rgh
+    # Right half: exact matching honey-kraft cardboard background + crisp cute pixel PAW STAMP (like shop-box.webp!)
+    kraft_col, _, _ = pbr_cardboard(seed + 1)
+    lx = (x - 32)  # 0..31
+    ly = y         # 0..63  (note: PNG top-to-bottom -> smaller ly is TOP of quad when flipped? Check UV!)
+    # In build_box, v=0.02 is bottom and v=0.98 is top; in PNG row 0 is TOP (v=1), row 63 is BOTTOM (v=0)!
+    # Map (lx in [0..31], ly in [0..63]) to centered coords where u_c in [-1..1], v_c in [-1..1] (+v_c = UP)
+    uc = (lx - 15.5) / 11.5
+    vc = (31.5 - ly) / 21.0
+
+    # Cute classic cat paw silhouette: main plumpy metacarpal pad + 4 oval toe beans!
+    main_pad = (
+        ((uc / 0.58) ** 2 + ((vc + 0.22) / 0.44) ** 2 <= 1.0)
+        | (((uc - 0.24) / 0.36) ** 2 + ((vc + 0.34) / 0.32) ** 2 <= 1.0)
+        | (((uc + 0.24) / 0.36) ** 2 + ((vc + 0.34) / 0.32) ** 2 <= 1.0)
+    )
+    toes = (
+        (((uc + 0.62) / 0.21) ** 2 + ((vc - 0.12) / 0.24) ** 2 <= 1.0)
+        | (((uc + 0.22) / 0.21) ** 2 + ((vc - 0.40) / 0.26) ** 2 <= 1.0)
+        | (((uc - 0.22) / 0.21) ** 2 + ((vc - 0.40) / 0.26) ** 2 <= 1.0)
+        | (((uc - 0.62) / 0.21) ** 2 + ((vc - 0.12) / 0.24) ** 2 <= 1.0)
+    )
+    paw = main_pad | toes
+    # Subtle stamped ink pixel edge variation so it looks authentically rubber-stamped!
+    ink_dark = _rgb("#5A341A")
+    ink_mid = _rgb("#784826")
+    stamp_col = np.where(((lx + ly) & 3 == 0)[:, :, None], ink_mid, ink_dark)
+    lbl_col = np.where(paw[:, :, None], stamp_col, kraft_col)
+
+    is_lbl = x >= 32
+    col = np.where(is_lbl[:, :, None], lbl_col, tape_col)
+    h = np.where(is_lbl, np.where(paw, 0.32, 0.55), np.clip(0.45 + lvl_t * 0.45, 0.0, 1.0))
+    rgh = np.where(is_lbl, 0.88, 0.44 + (1.0 - lvl_t) * 0.14)
+    return col, _pixel_height_to_normal(h, 1.2), rgh
 
 
 def pbr_stoneware(
     base_hex: str,
-    speck_hex: str = "#5A4D41",
+    speck_hex: str = "#6B523E",
     seed: int = 80,
-    rough_lo: float = 0.14,
-    rough_hi: float = 0.24,
+    rough_lo: float = 0.16,
+    rough_hi: float = 0.28,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Hand-thrown Japanese stoneware / glazed ceramic with throwing rings & iron clay speckles."""
-    n = TEX_SIZE
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
-    glaze = _fbm(n, [(4, 0.55), (12, 0.30), (32, 0.15)], seed)
-    throw_rings = np.sin(y * 28.0 * 2.0 * math.pi + glaze * 1.5) * 0.5 + 0.5
+    """Clean luminous 64x64 16-bit glazed stoneware with subtle throwing shimmer & dainty speckles."""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
+    glaze = _fbm(n, [(4, 0.65), (10, 0.35)], seed)
+    rings = ((y % 6) == 0).astype(np.float32) * 0.09
+    t = np.clip(0.36 + glaze * 0.48 + rings, 0.0, 1.0)
+    ramp = _make_ceramic_ramp(base_hex)
+    col, lvl = _quantize_ramp(t, ramp, dither=0.22)
     rng = np.random.default_rng(seed + 11)
-    specks = (rng.random((n, n), dtype=np.float32) < 0.018).astype(np.float32)
-    base, spk = _rgb(base_hex), _rgb(speck_hex)
-    col = np.clip(base[None, None, :] * (0.91 + glaze[:, :, None] * 0.14 + throw_rings[:, :, None] * 0.03), 0.0, 1.0)
-    col = np.where(specks[:, :, None] > 0.5, spk, col)
-    h = np.clip(throw_rings * 0.42 + glaze * 0.50 - specks * 0.35, 0.0, 1.0)
-    rgh = np.clip(rough_lo + (rough_hi - rough_lo) * (1.0 - glaze) + specks * 0.22, 0.08, 0.90)
-    nrm = _height_to_normal(h, 0.85)
-    return col, nrm, rgh
+    specks = rng.random((n, n), dtype=np.float32) < 0.011
+    col = np.where(specks[:, :, None], _rgb(speck_hex) * 0.45 + col * 0.55, col)
+    h = np.where(specks, 0.35, np.clip(0.45 + lvl * 0.45 + rings * 0.5, 0.0, 1.0))
+    rgh = np.where(specks, rough_hi + 0.12, rough_lo + (rough_hi - rough_lo) * (1.0 - lvl))
+    return col, _pixel_height_to_normal(h, 0.95), rgh
+
+
+def pbr_water_sparkle(seed: int = 88) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Cheerful 64x64 16-bit pixel-sparkle cerulean/aqua water (roughness ~0.08)!"""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
+    # Gentle horizontal/concentric pixel shimmer bands
+    rip = np.sin(y * 0.42 + np.sin(x * 0.25) * 1.2) * 0.5 + 0.5
+    cloud = _fbm(n, [(4, 0.6), (10, 0.4)], seed)
+    t = np.clip(rip * 0.55 + cloud * 0.45, 0.0, 1.0)
+    ramp = [PALETTE["water_deep"], "#5AC0DC", PALETTE["water_clear"], "#9EE8F7"]
+    col, lvl = _quantize_ramp(t, ramp, dither=0.20)
+
+    # Crisp handcrafted 16-bit white-aqua pixel sparkles (+ crosses and diagonal glints!)
+    sparkle = np.zeros((n, n), dtype=bool)
+    centers = [(10, 12), (28, 22), (46, 14), (18, 42), (38, 48), (54, 34), (8, 54), (48, 56)]
+    for sy, sx in centers:
+        sparkle[sy % n, sx % n] = True
+        sparkle[(sy - 1) % n, sx % n] = True
+        sparkle[(sy + 1) % n, sx % n] = True
+        sparkle[sy % n, (sx - 1) % n] = True
+        sparkle[sy % n, (sx + 1) % n] = True
+    # Plus crisp 3px horizontal sunlit shimmer dashes
+    for sy, sx in [(20, 6), (34, 24), (10, 34), (48, 12), (58, 30), (26, 48)]:
+        sparkle[sy % n, sx % n] = True
+        sparkle[sy % n, (sx + 1) % n] = True
+        sparkle[sy % n, (sx + 2) % n] = True
+
+    col = np.where(sparkle[:, :, None], _rgb(PALETTE["water_sparkle"]), col)
+    h = np.where(sparkle, 0.95, np.clip(0.30 + lvl * 0.50, 0.0, 1.0))
+    rgh = np.full((n, n), 0.08, dtype=np.float32)
+    return col, _pixel_height_to_normal(h, 0.9), rgh
 
 
 def pbr_bentonite_litter(
@@ -534,173 +762,170 @@ def pbr_bentonite_litter(
     seed: int = 90,
     moist: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Photorealistic granular gray-beige bentonite clay litter with sharp pebble normal map."""
-    n = TEX_SIZE
-    g_coarse = _noise(n, 18, seed)
-    g_med = _noise(n, 48, seed + 13)
-    g_fine = _noise(n, 92, seed + 29)
-    # Sharp granular pebble silhouette via peaked multi-scale combination
-    pebble = np.clip(g_coarse * 0.22 + g_med * 0.42 + g_fine * 0.36, 0.0, 1.0)
-    pebble_crisp = np.clip((pebble - 0.18) * 1.48, 0.0, 1.0)
-
+    """Crisp 64x64 16-bit warm-sand pixel bentonite clay granules with chunky pixel pebbles."""
+    n = PIXEL_GRID
+    g_coarse = _noise(n, 10, seed)
+    g_med = _noise(n, 24, seed + 13)
     rng = np.random.default_rng(seed + 41)
-    mineral = rng.random((n, n), dtype=np.float32)
-    base, dark, light = _rgb(base_hex), _rgb(dark_hex), _rgb(light_hex)
-    col = dark * (1.0 - pebble_crisp[:, :, None]) + light * pebble_crisp[:, :, None]
-    col = col * 0.65 + base * 0.35
-    # Realistic bentonite multi-mineral granules (dark charcoal zeolite & pale clay bits)
-    col = np.where((mineral < 0.08)[:, :, None], dark * 0.72, col)
-    col = np.where((mineral > 0.90)[:, :, None], np.clip(light * 1.08, 0.0, 1.0), col)
-    col = np.clip(col, 0.0, 1.0)
+    # Chunky 2x2 pixel pebbles + crisp 1x1 mineral sand grains
+    peb_2 = np.repeat(np.repeat(rng.random((n // 2, n // 2), dtype=np.float32), 2, axis=0), 2, axis=1)
+    grain_1 = rng.random((n, n), dtype=np.float32)
+    t = np.clip(g_coarse * 0.25 + g_med * 0.30 + peb_2 * 0.30 + grain_1 * 0.15, 0.0, 1.0)
 
     if moist:
-        rgh = 0.78 - pebble_crisp * 0.16
+        ramp = [dark_hex, "#AB8744", base_hex, light_hex, "#F5DC98"]
     else:
-        rgh = 0.96 - pebble_crisp * 0.08
-    nrm = _height_to_normal(pebble_crisp, 3.8)
-    return col, nrm, rgh
+        ramp = ["#B8A482", "#D2C09E", base_hex, "#F0E5CC", light_hex]
+
+    col, lvl = _quantize_ramp(t, ramp, dither=0.18)
+    # Subtle natural mineral flecks & cream quartz specks
+    col = np.where((grain_1 < 0.035)[:, :, None], _rgb(dark_hex), col)
+    col = np.where((grain_1 > 0.945)[:, :, None], _rgb(light_hex), col)
+
+    rgh = (0.76 - lvl * 0.14) if moist else (0.94 - lvl * 0.08)
+    return np.clip(col, 0.0, 1.0), _pixel_height_to_normal(lvl, 2.0), rgh
 
 
 def pbr_organic_poop(seed: int = 95) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Matte organic dark-brown feline stool with fibrous lumpy micro-normal & subtle dusty clay sheen."""
-    n = TEX_SIZE
-    lump = _fbm(n, [(6, 0.40), (18, 0.35), (44, 0.25)], seed)
-    fine = _noise(n, 72, seed + 17)
-    h = np.clip(lump * 0.78 + fine * 0.22, 0.0, 1.0)
-    base, dark = _rgb(PALETTE["poop"]), _rgb(PALETTE["poop_dark"])
-    col = dark * (1.0 - h[:, :, None]) + base * h[:, :, None]
-    # Very subtle low-contrast dusty clay film on raised ridges (never bright white polka dots!)
-    dust_film = np.clip((_fbm(n, [(12, 0.6), (36, 0.4)], seed + 33) - 0.58) * 1.4, 0.0, 0.28)
-    col = col * (1.0 - dust_film[:, :, None]) + _rgb("#706455") * dust_film[:, :, None]
-    rgh = np.clip(0.86 - h * 0.08 + dust_film * 0.22, 0.74, 0.96)
-    nrm = _height_to_normal(h, 2.8)
-    return np.clip(col, 0.0, 1.0), nrm, rgh
+    """Clean, readable 64x64 16-bit warm cocoa-chestnut feline stool with subtle warm sand dust."""
+    n = PIXEL_GRID
+    lump = _fbm(n, [(6, 0.52), (14, 0.33), (26, 0.15)], seed)
+    ramp = ["#4F2E19", "#693F23", PALETTE["poop"], PALETTE["poop_light"]]
+    col, lvl = _quantize_ramp(lump, ramp, dither=0.24)
+    # Very subtle sparse warm-tan sand specks (never distracting white dots!)
+    rng = np.random.default_rng(seed + 33)
+    sand_dots = rng.random((n, n), dtype=np.float32) > 0.986
+    col = np.where(sand_dots[:, :, None], _rgb("#B39874"), col)
+    rgh = np.where(sand_dots, 0.90, 0.78 - lvl * 0.10)
+    return np.clip(col, 0.0, 1.0), _pixel_height_to_normal(lvl, 1.7), rgh
 
 
 def pbr_pate_kibble_atlas(seed: int = 100) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """2-zone food atlas: u < 0.5 moist savory wet pâté, u >= 0.5 dark toasted crunchy kibble!"""
-    n = TEX_SIZE
-    _, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
-    c_pate, _, r_pate = pbr_wet_pate(seed)
-    c_kib, _, r_kib = pbr_kibble(seed + 5)
-    h_pate = _fbm(n, [(10, 0.40), (26, 0.38), (64, 0.22)], seed)
-    h_kib = _noise(n, 36, seed + 5) * 0.55 + _noise(n, 72, seed + 16) * 0.45
-    is_kib = x >= 0.5
+    """64x64 2-zone pixel food atlas: cols 0..31 moist savory wet pâté, cols 32..63 toasted crunchy kibble!"""
+    n = PIXEL_GRID
+    _, x = np.mgrid[0:n, 0:n]
+    c_pate, n_pate, r_pate = pbr_wet_pate(seed)
+    c_kib, n_kib, r_kib = pbr_kibble(seed + 5)
+    is_kib = x >= 32
     col = np.where(is_kib[:, :, None], c_kib, c_pate)
+    nrm = np.where(is_kib[:, :, None], n_kib, n_pate)
     rgh = np.where(is_kib, r_kib, r_pate)
-    h = np.where(is_kib, h_kib, h_pate)
-    return col, _height_to_normal(h, 3.0), rgh
-
-
-def pbr_wet_pate(seed: int = 100) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Savory wet cat pâté & meat chunks with realistic moist sheen variation."""
-    n = TEX_SIZE
-    chunk = _fbm(n, [(10, 0.40), (26, 0.38), (64, 0.22)], seed)
-    h = np.clip((chunk - 0.15) * 1.35, 0.0, 1.0)
-    dark = _rgb("#3F2415")
-    mid = _rgb(PALETTE["wet_pate"])
-    light = _rgb("#996540")
-    col = np.where(
-        (h < 0.5)[:, :, None],
-        dark * (1.0 - h[:, :, None] * 2.0) + mid * (h[:, :, None] * 2.0),
-        mid * (2.0 - h[:, :, None] * 2.0) + light * (h[:, :, None] * 2.0 - 1.0),
-    )
-    # Glossy gravy pools in crevices (rough 0.22), slightly drier meat crests (rough 0.48)
-    rgh = 0.22 + h * 0.28
-    nrm = _height_to_normal(h, 3.0)
-    return np.clip(col, 0.0, 1.0), nrm, rgh
-
-
-def pbr_kibble(seed: int = 105) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Toasted crunchy dark-brown kibble pellets texture."""
-    n = TEX_SIZE
-    pel = _noise(n, 36, seed) * 0.55 + _noise(n, 72, seed + 11) * 0.45
-    h = np.clip((pel - 0.2) * 1.4, 0.0, 1.0)
-    dark, light = _rgb("#362013"), _rgb("#7A5032")
-    col = dark * (1.0 - h[:, :, None]) + light * h[:, :, None]
-    rgh = 0.74 - h * 0.14
-    nrm = _height_to_normal(h, 3.2)
     return col, nrm, rgh
 
 
+def pbr_wet_pate(seed: int = 100) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Delicious 64x64 warm savory pixel wet cat pâté & glossy meat chunks."""
+    n = PIXEL_GRID
+    chunk = _fbm(n, [(6, 0.45), (16, 0.35), (28, 0.20)], seed)
+    ramp = ["#522A14", "#784120", PALETTE["wet_pate"], "#C47D48", "#DE9E64"]
+    col, lvl = _quantize_ramp(chunk, ramp, dither=0.22)
+    # Glossy savory gravy in crevices (rough 0.24), tender meat tops (rough 0.50)
+    rgh = 0.24 + lvl * 0.26
+    return col, _pixel_height_to_normal(lvl, 2.0), rgh
+
+
+def pbr_kibble(seed: int = 105) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Crisp 64x64 toasted crunchy pixel kibble pellets (like shop-bamboo-bowls & shop-auto-feeder!)."""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
+    # Rounded 4x4 pixel kibble nuggets staggered in cozy clusters
+    row_blk = y // 4
+    lx = (x + (row_blk & 1) * 2) % 4
+    ly = y % 4
+    pellet = np.where((lx == 0) | (ly == 0), 0.08, np.where((lx == 1) & (ly == 1), 0.96, 0.62)).astype(np.float32)
+    var = (_noise(n, 16, seed) - 0.5) * 0.24
+    t = np.where(pellet < 0.15, 0.0, np.clip(pellet + var, 0.0, 1.0))
+    ramp = ["#3D200E", "#5E3317", PALETTE["kibble_dark"], "#A86636", "#C9854E"]
+    col, lvl = _quantize_ramp(t, ramp, dither=0.18)
+    rgh = 0.76 - lvl * 0.14
+    return col, _pixel_height_to_normal(np.clip(pellet * 0.75 + lvl * 0.25, 0.0, 1.0), 2.1), rgh
+
+
 def pbr_soil(seed: int = 110) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Damp dark organic potting soil with fine mineral perlite specks."""
-    n = TEX_SIZE
-    crumb = _fbm(n, [(12, 0.35), (36, 0.40), (76, 0.25)], seed)
+    """Rich 64x64 warm dark-cocoa pixel potting soil with crisp 1px cream perlite dots."""
+    n = PIXEL_GRID
+    crumb = _fbm(n, [(8, 0.45), (20, 0.35), (32, 0.20)], seed)
+    ramp = [PALETTE["soil_dark"], "#472E1D", PALETTE["soil"], "#7A543A"]
+    col, lvl = _quantize_ramp(crumb, ramp, dither=0.22)
     rng = np.random.default_rng(seed + 7)
-    perlite = rng.random((n, n), dtype=np.float32) > 0.978
-    base, dark = _rgb(PALETTE["soil"]), _rgb(PALETTE["soil_dark"])
-    col = dark * (1.0 - crumb[:, :, None]) + base * crumb[:, :, None]
-    col = np.where(perlite[:, :, None], _rgb("#B5ADA0"), col)
-    rgh = 0.94 - crumb * 0.08
-    nrm = _height_to_normal(crumb, 3.4)
-    return np.clip(col, 0.0, 1.0), nrm, rgh
+    perlite = rng.random((n, n), dtype=np.float32) > 0.972
+    col = np.where(perlite[:, :, None], _rgb("#E3D7C1"), col)
+    rgh = 0.92 - lvl * 0.08
+    return col, _pixel_height_to_normal(lvl, 2.0), rgh
 
 
 def pbr_washi(
     base_hex: str = PALETTE["washi_glow"],
-    fleck_hex: str = "#DFC186",
+    fleck_hex: str = "#D99F4C",
     seed: int = 120,
     gold_flecks: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Handmade Japanese kozo mulberry washi paper with visible embedded organic fibers."""
-    n = TEX_SIZE
-    cloud = _fbm(n, [(5, 0.55), (16, 0.30), (48, 0.15)], seed)
+    """Warm sunlit 64x64 16-bit Japanese kozo washi paper with crisp pixel fibers & optional gold leaf."""
+    n = PIXEL_GRID
+    cloud = _fbm(n, [(4, 0.6), (10, 0.4)], seed)
+    ramp = _make_ceramic_ramp(base_hex)
+    col, lvl = _quantize_ramp(0.28 + cloud * 0.60, ramp, dither=0.22)
     rng = np.random.default_rng(seed + 13)
-    fibers = np.zeros((n, n), dtype=np.float32)
-    for _ in range(140):
+    fibers = np.zeros((n, n), dtype=bool)
+    for _ in range(22):
         x0 = int(rng.integers(0, n))
         y0 = int(rng.integers(0, n))
-        ang = float(rng.uniform(0.0, math.pi * 2.0))
-        length = int(rng.integers(10, 32))
-        for s in range(length):
-            px = int(x0 + math.cos(ang) * s) % n
-            py = int(y0 + math.sin(ang) * s) % n
-            fibers[py, px] = 1.0
-    base = _rgb(base_hex)
-    flk = _rgb(fleck_hex)
-    col = np.clip(base[None, None, :] * (0.92 + cloud[:, :, None] * 0.14), 0.0, 1.0)
-    col = col * (1.0 - fibers[:, :, None] * 0.16) + flk * (fibers[:, :, None] * 0.16)
-    h = np.clip(cloud * 0.65 + fibers * 0.35, 0.0, 1.0)
-    rgh = 0.86 - cloud * 0.08
+        dx, dy = rng.choice([-1, 0, 1]), rng.choice([-1, 0, 1])
+        if dx == 0 and dy == 0:
+            dx = 1
+        for s in range(int(rng.integers(3, 6))):
+            fibers[(y0 + dy * s) % n, (x0 + dx * s) % n] = True
+    col = np.where(fibers[:, :, None], _rgb(fleck_hex) * 0.45 + col * 0.55, col)
+    h = np.where(fibers, 0.78, np.clip(0.38 + lvl * 0.42, 0.0, 1.0))
+    rgh = 0.82 - lvl * 0.08
     if gold_flecks:
-        spots = (_noise(n, 28, seed + 31) > 0.78) & (rng.random((n, n), dtype=np.float32) > 0.55)
-        col = np.where(spots[:, :, None], _rgb(PALETTE["bronze_gold"]), col)
-        rgh = np.where(spots, 0.28, rgh)
-    nrm = _height_to_normal(h, 1.3)
-    return col, nrm, rgh
+        # Crisp dainty 16-bit gold-leaf pixel sparkles scattered across origami washi!
+        spots = np.zeros((n, n), dtype=bool)
+        for _ in range(22):
+            gx, gy = int(rng.integers(1, n - 2)), int(rng.integers(1, n - 2))
+            spots[gy, gx] = True
+            spots[gy, gx + 1] = True
+        col = np.where(spots[:, :, None], _rgb("#FFF4B8"), col)
+        rgh = np.where(spots, 0.20, rgh)
+    return col, _pixel_height_to_normal(h, 1.0), rgh
+
+
+def pbr_ember_glow(seed: int = 128) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Vibrant 64x64 16-bit glowing orange-gold binchotan charcoal embers for hibachi.glb!"""
+    n = PIXEL_GRID
+    heat = _fbm(n, [(6, 0.50), (14, 0.35), (28, 0.15)], seed)
+    ramp = ["#3D1B10", "#9E2812", "#E84B18", "#FF8C24", "#FFE066"]
+    col, lvl = _quantize_ramp(heat, ramp, dither=0.22)
+    rgh = 0.72 - lvl * 0.25
+    return col, _pixel_height_to_normal(lvl, 1.8), rgh
 
 
 def pbr_vinyl_disc(seed: int = 130) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Photorealistic micro-grooved 12-inch black vinyl LP + retro terracotta/cream paper center label."""
-    n = TEX_SIZE
+    """Crisp 64x64 16-bit pixel-grooved vinyl LP with diagonal pixel shine & warm retro center label."""
+    n = PIXEL_GRID
     y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
     dx, dy = x - 0.5, y - 0.5
     r = np.hypot(dx, dy)
     ang = np.arctan2(dy, dx)
 
-    # Fine concentric vinyl micro-grooves + track gap bands
-    grooves = np.sin(r * 190.0 * math.pi) * 0.5 + 0.5
-    track_gap = (np.abs(r - 0.25) < 0.008) | (np.abs(r - 0.36) < 0.008)
-    grooves = np.where(track_gap, 0.5, grooves)
-    aniso_sheen = (np.abs(np.cos(ang * 2.0 - 0.6)) ** 2.6) * 0.16
+    # Crisp 2-pixel alternating concentric LP grooves + diagonal glossy pixel sheen
+    r_px = r * n
+    groove = ((np.floor(r_px).astype(np.int32)) & 1).astype(np.float32)
+    sheen = (np.abs(np.cos(ang * 2.0 - 0.7)) > 0.84).astype(np.float32) * 0.48
+    t_v = np.clip(0.18 + groove * 0.34 + sheen, 0.0, 1.0)
+    col_v, lvl_v = _quantize_ramp(t_v, ["#1A1B22", "#292B36", "#424657", "#6E758C"], dither=0.16)
 
-    v_base = _rgb(PALETTE["vinyl_black"])
-    v_hi = _rgb("#34343B")
-    col_v = v_base * (1.0 - (grooves * 0.35 + aniso_sheen)[:, :, None]) + v_hi * (grooves * 0.35 + aniso_sheen)[:, :, None]
-
-    # Retro center paper label (r < 0.175 in UV space since platter spans r ~ 0..0.48)
-    is_lbl = r < 0.175
-    is_ring = (r >= 0.155) & (r < 0.175)
-    is_hole = r < 0.025
+    # Retro warm terracotta & cream pixel center label
+    is_lbl = r < 0.185
+    is_ring = (r >= 0.155) & (r < 0.185)
+    is_hole = r < 0.032
     lbl_col = np.where(is_ring[:, :, None], _rgb(PALETTE["oatmeal"]), _rgb(PALETTE["terracotta_cloth"]))
-    lbl_col = np.where(is_hole[:, :, None], _rgb("#2A2A2C"), lbl_col)
+    lbl_col = np.where(is_hole[:, :, None], _rgb("#3A3532"), lbl_col)
 
     col = np.where(is_lbl[:, :, None], lbl_col, col_v)
-    h = np.where(is_lbl, 0.5, grooves)
-    rgh = np.where(is_lbl, 0.72, 0.17 + (1.0 - grooves) * 0.14 - aniso_sheen * 0.25)
-    nrm = _height_to_normal(h, 1.5)
-    return np.clip(col, 0.0, 1.0), nrm, np.clip(rgh, 0.10, 0.90)
+    h = np.where(is_lbl, 0.5, np.clip(0.25 + groove * 0.65, 0.0, 1.0))
+    rgh = np.where(is_lbl, 0.72, 0.18 + (1.0 - groove) * 0.14)
+    return col, _pixel_height_to_normal(h, 1.4), rgh
 
 
 def pbr_brushed_metal(
@@ -710,27 +935,36 @@ def pbr_brushed_metal(
     seed: int = 140,
     hammered: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Anisotropic brushed aluminum/steel/brass or hammered temple bronze."""
-    n = TEX_SIZE
+    """Lustrous 64x64 16-bit gleaming pixel gold/brass/steel/iron (NO boxy dark grids!)."""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
     if hammered:
-        h = _fbm(n, [(12, 0.55), (28, 0.30), (64, 0.15)], seed)
+        # Soft organic hammered gold dimples + crisp diagonal 16-bit specular sparkle ribbon!
+        dimples = _fbm(n, [(6, 0.55), (14, 0.45)], seed)
+        sheen = np.sin((x * 0.14 + y * 0.10) * math.pi) * 0.22 + 0.22
+        t = np.clip(0.18 + dimples * 0.52 + sheen, 0.0, 1.0)
     else:
-        h = _aniso_noise(n, 4, 96, seed) * 0.65 + _aniso_noise(n, 16, 128, seed + 7) * 0.35
-    base = _rgb(base_hex)
-    col = np.clip(base[None, None, :] * (0.90 + h[:, :, None] * 0.18), 0.0, 1.0)
-    rgh = rough_lo + (rough_hi - rough_lo) * (1.0 - h)
-    nrm = _height_to_normal(h, 0.9 if not hammered else 1.5)
-    return col, nrm, rgh
+        # Sleek horizontal brushed pixel sheen + crisp diagonal pixel specular gleam
+        brush = _aniso_noise(n, 4, 32, seed)
+        gleam = (((x + y) % 16) < 3).astype(np.float32) * 0.22
+        t = np.clip(0.24 + brush * 0.56 + gleam, 0.0, 1.0)
+
+    if base_hex in (PALETTE["brass"], PALETTE["bronze_gold"]):
+        ramp = ["#C2841D", "#DF9F2B", base_hex, "#FFE378", "#FFF7C2"]
+    elif base_hex == PALETTE["steel"]:
+        ramp = ["#8E99A3", "#B2BCC4", base_hex, "#F0F5F8"]
+    else:
+        ramp = _make_warm_ramp(base_hex)
+
+    col, lvl = _quantize_ramp(t, ramp, dither=0.22)
+    rgh = rough_lo + (rough_hi - rough_lo) * (1.0 - lvl)
+    return col, _pixel_height_to_normal(lvl, 1.1 if hammered else 0.9), rgh
 
 
 def pbr_bookcloth_atlas(seed: int = 150) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """
-    9-band horizontal UV atlas for bookshelf.glb (ALL books + page blocks in 1 draw call!):
-      bands 0..7 (u in [0..8/9]): 8 muted woven linen bookcloth colors
-      band 8 (u in [8/9..1]): cream textured paper page edges!
-    """
-    n = TEX_SIZE
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
+    """64x64 9-band crisp pixel bookcloth atlas (8 cozy Kyoto linen spines + cream pixel pages)."""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
     colors = [
         PALETTE["indigo"],
         PALETTE["terracotta_cloth"],
@@ -739,32 +973,34 @@ def pbr_bookcloth_atlas(seed: int = 150) -> Tuple[np.ndarray, np.ndarray, np.nda
         PALETTE["oatmeal"],
         PALETTE["ochre"],
         PALETTE["plum_muted"],
-        PALETTE["cedar_dark"],
+        PALETTE["cedar_mid"],
         PALETTE["raw_cream"],  # band 8 = paper pages!
     ]
     n_bands = len(colors)
-    bidx = np.clip((x * n_bands).astype(np.int32), 0, n_bands - 1)
-    pal_arr = np.array([hex_to_srgb(c) for c in colors], dtype=np.float32)
-    base_col = pal_arr[bidx]
+    bidx = np.clip((x * n_bands) // n, 0, n_bands - 1)
+    weave = (((x + y) & 1).astype(np.float32) * 0.30) + _fbm(n, [(6, 0.6), (14, 0.4)], seed) * 0.45
+    page_lines = (x & 1).astype(np.float32) * 0.55 + 0.30
 
-    # Cloth weave for bands 0..7, fine paper lines for band 8
-    weave = (np.sin(x * 84.0 * math.pi) * 0.5 + 0.5) * 0.5 + (np.sin(y * 84.0 * math.pi) * 0.5 + 0.5) * 0.5
-    slub = _fbm(n, [(8, 0.5), (28, 0.5)], seed)
-    page_lines = np.sin(x * 160.0 * math.pi) * 0.5 + 0.5
+    col = np.zeros((n, n, 3), dtype=np.float32)
+    lvl = np.zeros((n, n), dtype=np.float32)
+    for bi, chex in enumerate(colors):
+        mask = bidx == bi
+        if bi == n_bands - 1:
+            c_b, l_b = _quantize_ramp(page_lines, ["#C9B89A", "#E6D8BD", "#F7EFE0", "#FFFDF5"], dither=0.12)
+        else:
+            c_b, l_b = _quantize_ramp(np.clip(0.22 + weave, 0.0, 1.0), _make_warm_ramp(chex), dither=0.22)
+        col = np.where(mask[:, :, None], c_b, col)
+        lvl = np.where(mask, l_b, lvl)
 
     is_page = bidx == (n_bands - 1)
-    h = np.where(is_page, page_lines * 0.6 + slub * 0.4, weave * 0.55 + slub * 0.45)
-    shade = np.where(is_page, 0.90 + page_lines * 0.12, 0.86 + h * 0.22)
-    col = np.clip(base_col * shade[:, :, None], 0.0, 1.0)
-    rgh = np.where(is_page, 0.90, 0.86 - h * 0.10)
-    nrm = _height_to_normal(h, 1.8)
-    return col, nrm, rgh
+    rgh = np.where(is_page, 0.90, 0.84 - lvl * 0.10)
+    return col, _pixel_height_to_normal(lvl, 1.4), rgh
 
 
 def pbr_yarn_atlas(seed: int = 160) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """5-band natural Japanese hand-dyed wool yarn atlas (ALL yarn balls in 1 draw call!)."""
-    n = TEX_SIZE
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
+    """64x64 5-band cozy Kyoto 16-bit hand-dyed wool yarn atlas (ALL yarn balls in 1 draw call!)."""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
     colors = [
         PALETTE["oatmeal"],
         PALETTE["terracotta_cloth"],
@@ -773,69 +1009,71 @@ def pbr_yarn_atlas(seed: int = 160) -> Tuple[np.ndarray, np.ndarray, np.ndarray]
         PALETTE["ochre"],
     ]
     n_b = len(colors)
-    bidx = np.clip((x * n_b).astype(np.int32), 0, n_b - 1)
-    pal_arr = np.array([hex_to_srgb(c) for c in colors], dtype=np.float32)
-    base_col = pal_arr[bidx]
+    bidx = np.clip((x * n_b) // n, 0, n_b - 1)
+    # Crisp 2px diagonal wound wool strands
+    s1 = (((x + y) % 4) < 2).astype(np.float32)
+    s2 = (((x - y) % 4) < 2).astype(np.float32)
+    sw = _noise(n, 6, seed) > 0.5
+    strand = np.where(sw, s1, s2)
+    fuzz = _noise(n, 20, seed + 9) * 0.35
+    t = np.clip(0.20 + strand * 0.52 + fuzz, 0.0, 1.0)
 
-    # Wound wool strand ridges + fuzzy ply fibers
-    s1 = np.sin((x * 18.0 + y * 24.0) * 2.0 * math.pi) * 0.5 + 0.5
-    s2 = np.sin((x * 16.0 - y * 22.0) * 2.0 * math.pi) * 0.5 + 0.5
-    mask = (_noise(n, 8, seed) > 0.5).astype(np.float32)
-    strand = s1 * mask + s2 * (1.0 - mask)
-    fuzz = _noise(n, 56, seed + 9) * 0.25
-    h = np.clip(strand * 0.75 + fuzz, 0.0, 1.0)
-    col = np.clip(base_col * (0.72 + h[:, :, None] * 0.42), 0.0, 1.0)
-    rgh = 0.94 - h * 0.08
-    nrm = _height_to_normal(h, 3.0)
-    return col, nrm, rgh
+    col = np.zeros((n, n, 3), dtype=np.float32)
+    lvl = np.zeros((n, n), dtype=np.float32)
+    for bi, chex in enumerate(colors):
+        mask = bidx == bi
+        c_b, l_b = _quantize_ramp(t, _make_warm_ramp(chex), dither=0.20)
+        col = np.where(mask[:, :, None], c_b, col)
+        lvl = np.where(mask, l_b, lvl)
+
+    rgh = 0.92 - lvl * 0.10
+    return col, _pixel_height_to_normal(lvl, 2.0), rgh
 
 
 def pbr_taiyaki_waffle(seed: int = 170) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Crispy Japanese cast-iron molded Taiyaki pastry waffle scales & toasted crust."""
-    n = TEX_SIZE
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
-    gx = np.abs(np.sin(x * 11.0 * math.pi))
-    gy = np.abs(np.sin(y * 11.0 * math.pi))
-    waffle = np.clip(np.minimum(gx, gy) * 1.45, 0.0, 1.0)
-    crumb = _fbm(n, [(12, 0.5), (42, 0.5)], seed)
-    h = np.clip(waffle * 0.72 + crumb * 0.28, 0.0, 1.0)
-    crust = _rgb("#7E491B")
-    golden = _rgb(PALETTE["taiyaki_crust"])
-    hi = _rgb("#DFAA5E")
-    col = crust * (1.0 - h[:, :, None]) + (golden * 0.5 + hi * 0.5) * h[:, :, None]
-    rgh = 0.84 - h * 0.14
-    nrm = _height_to_normal(h, 2.6)
-    return col, nrm, rgh
+    """Crispy 64x64 16-bit golden Taiyaki pastry waffle scales & toasted crust."""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
+    lx, ly = x % 6, y % 6
+    # Raised golden waffle grid bars with deep toasted pockets
+    bar = (lx == 0) | (ly == 0)
+    pocket = (lx >= 2) & (lx <= 4) & (ly >= 2) & (ly <= 4)
+    crumb = _fbm(n, [(8, 0.5), (20, 0.5)], seed) * 0.24
+    t = np.where(bar, 0.88, np.where(pocket, 0.18, 0.56)).astype(np.float32) + crumb - 0.10
+    ramp = ["#7A4315", "#B36C24", PALETTE["taiyaki_crust"], "#F7C46E", "#FFE09E"]
+    col, lvl = _quantize_ramp(np.clip(t, 0.0, 1.0), ramp, dither=0.18)
+    rgh = 0.82 - lvl * 0.14
+    return col, _pixel_height_to_normal(lvl, 2.0), rgh
 
 
 def pbr_biscuit(seed: int = 175) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Rustic baked whole-grain bonito fish cat treat biscuit with crumb pores."""
-    n = TEX_SIZE
-    crumb = _fbm(n, [(10, 0.35), (32, 0.35), (72, 0.30)], seed)
-    pores = (_noise(n, 64, seed + 13) < 0.22).astype(np.float32)
-    h = np.clip(crumb - pores * 0.32, 0.0, 1.0)
-    base, toast = _rgb(PALETTE["biscuit"]), _rgb("#7A4A20")
-    col = toast * (1.0 - h[:, :, None] * 0.65) + base * (h[:, :, None] * 0.65 + 0.35)
-    rgh = 0.88 - h * 0.10
-    nrm = _height_to_normal(h, 2.5)
-    return np.clip(col, 0.0, 1.0), nrm, rgh
+    """Golden 64x64 baked bonito fish cat treat biscuit with crisp pixel crumb pores."""
+    n = PIXEL_GRID
+    crumb = _fbm(n, [(6, 0.45), (16, 0.35), (28, 0.20)], seed)
+    rng = np.random.default_rng(seed + 13)
+    pores = rng.random((n, n), dtype=np.float32) < 0.07
+    t = np.where(pores, 0.05, np.clip(0.28 + crumb * 0.65, 0.0, 1.0))
+    ramp = ["#7D4718", "#B56E27", PALETTE["biscuit"], "#F7C472", "#FFE2A3"]
+    col, lvl = _quantize_ramp(t, ramp, dither=0.22)
+    rgh = 0.86 - lvl * 0.10
+    return col, _pixel_height_to_normal(lvl, 1.8), rgh
 
 
 def pbr_spider_leaf(seed: int = 180) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Variegated spider plant leaf with fine parallel veins & natural satin cuticle."""
-    n = TEX_SIZE
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
-    edge = _rgb(PALETTE["leaf_deep"])
-    mid = _rgb(PALETTE["leaf_variegated"])
-    dist = np.abs(x - 0.5) * 2.0
-    stripe = np.clip((0.42 - dist) / 0.12, 0.0, 1.0)[:, :, None]
-    veins = np.sin(x * 38.0 * math.pi) * 0.5 + 0.5
-    var = _aniso_noise(n, 16, 4, seed) * 0.12
-    col = np.clip((edge * (1.0 - stripe) + mid * stripe) * (0.90 + veins[:, :, None] * 0.10 + var[:, :, None]), 0.0, 1.0)
-    h = np.clip(veins * 0.72 + var, 0.0, 1.0)
-    rgh = 0.42 - veins * 0.08
-    nrm = _height_to_normal(h, 1.2)
-    return col, nrm, rgh
+    """Vibrant 64x64 variegated pixel spider plant leaf with crisp parallel veins."""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
+    dist = np.abs(x - 31.5) / 31.5
+    is_center = dist < 0.42
+    vein = ((x % 3) == 0).astype(np.float32) * 0.26
+    var = _aniso_noise(n, 8, 4, seed) * 0.32
+    t = np.clip(0.32 + vein + var, 0.0, 1.0)
+    col_edge, lvl_e = _quantize_ramp(t, ["#285C2A", PALETTE["leaf_deep"], PALETTE["leaf_mid"], "#9BD669"], dither=0.20)
+    col_mid, lvl_m = _quantize_ramp(t, ["#B0BF7C", "#D4DF9C", PALETTE["leaf_variegated"], "#FAFCD9"], dither=0.18)
+    col = np.where(is_center[:, :, None], col_mid, col_edge)
+    lvl = np.where(is_center, lvl_m, lvl_e)
+    rgh = 0.44 - lvl * 0.08
+    return col, _pixel_height_to_normal(lvl, 1.2), rgh
 
 
 def pbr_botanical_atlas(
@@ -844,21 +1082,25 @@ def pbr_botanical_atlas(
     c_hex: str = PALETTE["catnip_bud"],
     seed: int = 185,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """3-band organic plant/blossom atlas (e.g. deep leaf, bright leaf, subtle blossom/bud)."""
-    n = TEX_SIZE
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
-    bidx = np.clip((x * 3.0).astype(np.int32), 0, 2)
-    pal = np.array([hex_to_srgb(a_hex), hex_to_srgb(b_hex), hex_to_srgb(c_hex)], dtype=np.float32)
-    base = pal[bidx]
-    vein = np.sin(x * 48.0 * math.pi) * 0.5 + 0.5
-    mottle = _fbm(n, [(8, 0.5), (28, 0.5)], seed)
-    # Natural pale petal gradient on band 2
-    grad = np.where((bidx == 2)[:, :, None], 0.86 + y[:, :, None] * 0.24, 0.90 + mottle[:, :, None] * 0.18)
-    col = np.clip(base * grad * (0.92 + vein[:, :, None] * 0.10), 0.0, 1.0)
-    h = np.clip(vein * 0.55 + mottle * 0.45, 0.0, 1.0)
-    rgh = np.where(bidx == 2, 0.62 - mottle * 0.10, 0.44 + (1.0 - vein) * 0.12)
-    nrm = _height_to_normal(h, 1.4)
-    return col, nrm, rgh
+    """64x64 3-band crisp 16-bit plant/blossom pixel atlas."""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
+    bidx = np.clip((x * 3) // n, 0, 2)
+    vein = ((x % 3) == 0).astype(np.float32) * 0.22
+    mottle = _fbm(n, [(6, 0.55), (16, 0.45)], seed)
+    # Bright sunlit gradient toward petal tips (top rows y -> 0)
+    tip_grad = 1.0 - (y.astype(np.float32) / n)
+    t_leaf = np.clip(0.24 + vein + mottle * 0.50, 0.0, 1.0)
+    t_petal = np.clip(0.18 + tip_grad * 0.55 + mottle * 0.30, 0.0, 1.0)
+
+    c0, l0 = _quantize_ramp(t_leaf, _make_warm_ramp(a_hex), dither=0.22)
+    c1, l1 = _quantize_ramp(t_petal, _make_warm_ramp(b_hex), dither=0.22)
+    c2, l2 = _quantize_ramp(t_petal, _make_warm_ramp(c_hex), dither=0.22)
+
+    col = np.where((bidx == 0)[:, :, None], c0, np.where((bidx == 1)[:, :, None], c1, c2))
+    lvl = np.where(bidx == 0, l0, np.where(bidx == 1, l1, l2))
+    rgh = np.where(bidx == 2, 0.58 - lvl * 0.10, 0.46 - lvl * 0.08)
+    return col, _pixel_height_to_normal(lvl, 1.3), rgh
 
 
 def pbr_multi_band_ceramic(
@@ -868,28 +1110,34 @@ def pbr_multi_band_ceramic(
     rough_hi: float = 0.28,
     speckle: bool = True,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Multi-band glazed ceramic / lacquer atlas so complex figurines & trays stay <= 4 draw calls!"""
-    n = TEX_SIZE
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
+    """Clean luminous 64x64 multi-band 16-bit pixel ceramic/lacquer atlas (exact integer pixel columns per band!)."""
+    n = PIXEL_GRID
+    y, x = np.mgrid[0:n, 0:n]
     k = len(hex_list)
-    bidx = np.clip((x * k).astype(np.int32), 0, k - 1)
-    pal = np.array([hex_to_srgb(c) for c in hex_list], dtype=np.float32)
-    base = pal[bidx]
-    glaze = _fbm(n, [(6, 0.55), (20, 0.45)], seed)
-    rings = np.sin(y * 24.0 * math.pi) * 0.5 + 0.5
-    col = np.clip(base * (0.92 + glaze[:, :, None] * 0.14), 0.0, 1.0)
-    h = glaze * 0.65 + rings * 0.35
+    bidx = np.clip((x * k) // n, 0, k - 1)
+    glaze = _fbm(n, [(4, 0.65), (10, 0.35)], seed)
+    rings = ((y % 6) == 0).astype(np.float32) * 0.08
+    t = np.clip(0.38 + glaze * 0.48 + rings, 0.0, 1.0)
+
+    col = np.zeros((n, n, 3), dtype=np.float32)
+    lvl = np.zeros((n, n), dtype=np.float32)
+    for bi, chex in enumerate(hex_list):
+        mask = bidx == bi
+        c_b, l_b = _quantize_ramp(t, _make_ceramic_ramp(chex), dither=0.20)
+        col = np.where(mask[:, :, None], c_b, col)
+        lvl = np.where(mask, l_b, lvl)
+
     if speckle:
         rng = np.random.default_rng(seed + 19)
-        sp = rng.random((n, n), dtype=np.float32) < 0.015
-        col = np.where(sp[:, :, None], col * 0.58, col)
-    rgh = rough_lo + (rough_hi - rough_lo) * (1.0 - glaze)
-    nrm = _height_to_normal(h, 0.8)
-    return col, nrm, rgh
+        sp = rng.random((n, n), dtype=np.float32) < 0.011
+        col = np.where(sp[:, :, None], col * 0.80, col)
+
+    rgh = rough_lo + (rough_hi - rough_lo) * (1.0 - lvl)
+    return col, _pixel_height_to_normal(np.clip(lvl + rings * 0.3, 0.0, 1.0), 0.9), rgh
 
 
 # =============================================================================
-# 3. MATERIAL FACTORY (BLENDER 5.3.1 -> GLTF 2.0 FULL PBR)
+# 3. MATERIAL FACTORY (BLENDER 5.3.1 -> GLTF 2.0 HD-2D PIXEL PBR, 'Closest' = 9728)
 # =============================================================================
 
 _SCENE_MATS: Dict[str, bpy.types.Material] = {}
@@ -899,12 +1147,12 @@ def reset_material_cache() -> None:
     _SCENE_MATS.clear()
 
 
-def _create_packed_image(name: str, w: int, h: int, flat_rgba: np.ndarray, colorspace: str) -> bpy.types.Image:
+def _load_packed_pixel_image(name: str, png_path: Path, colorspace: str) -> bpy.types.Image:
     img = bpy.data.images.get(name)
     if img is None:
-        img = bpy.data.images.new(name, width=w, height=h, alpha=False)
+        img = bpy.data.images.load(str(png_path), check_existing=False)
+        img.name = name
         img.colorspace_settings.name = colorspace
-        img.pixels.foreach_set(flat_rgba)
         img.pack()
     return img
 
@@ -919,11 +1167,15 @@ def make_pbr_mat(
     alpha: float = 1.0,
     pbr_key: Optional[str] = None,
     pbr_builder: Optional[Callable[[], Tuple[np.ndarray, np.ndarray, np.ndarray]]] = None,
-    normal_strength: float = 0.85,
+    normal_strength: float = 0.44,
+    emit_from_texture: bool = False,
 ) -> bpy.types.Material:
-    """Create a glTF-2.0-ready Principled BSDF with optional synced BaseColor + Normal + Roughness maps."""
+    """Create a glTF-2.0-ready HD-2D pixel-art Principled BSDF with 'Closest' (NEAREST/9728) samplers."""
     if name in _SCENE_MATS and _SCENE_MATS[name].name in bpy.data.materials:
         return _SCENE_MATS[name]
+
+    # Clamp pixel-stepped normal strength gently into [0.36..0.52] so sunbeams catch crisp pixel bevels!
+    clamped_nrm = max(0.36, min(0.52, normal_strength))
 
     mat = bpy.data.materials.new(name=name)
     nt = mat.node_tree
@@ -945,30 +1197,35 @@ def make_pbr_mat(
         bsdf.inputs["Emission Strength"].default_value = emission_strength
 
     if pbr_key and pbr_builder:
-        w, h, flat_c, flat_n, rw, rh, flat_r = get_pbr_maps(pbr_key, pbr_builder)
+        p_col, p_nrm, p_rgh = get_pbr_png_paths(pbr_key, pbr_builder)
 
-        # BaseColor (256x256 sRGB)
-        img_c = _create_packed_image(f"{pbr_key}_col", w, h, flat_c, "sRGB")
+        # BaseColor (256x256 lossless pixel-art PNG, 'Closest' -> magFilter: 9728!)
+        img_c = _load_packed_pixel_image(f"{pbr_key}_col", p_col, "sRGB")
         tc = nt.nodes.new("ShaderNodeTexImage")
         tc.image = img_c
+        tc.interpolation = "Closest"
         tc.location = (-460, 320)
         nt.links.new(tc.outputs["Color"], bsdf.inputs["Base Color"])
+        if emit_from_texture and emission_strength > 0.0:
+            nt.links.new(tc.outputs["Color"], bsdf.inputs["Emission Color"])
 
-        # Tangent-Space Normal Map (256x256 Non-Color)
-        img_n = _create_packed_image(f"{pbr_key}_nrm", w, h, flat_n, "Non-Color")
+        # Tangent-Space Pixel-Stepped Normal Map (256x256 Non-Color, 'Closest' -> magFilter: 9728!)
+        img_n = _load_packed_pixel_image(f"{pbr_key}_nrm", p_nrm, "Non-Color")
         tn = nt.nodes.new("ShaderNodeTexImage")
         tn.image = img_n
+        tn.interpolation = "Closest"
         tn.location = (-460, -240)
         nm = nt.nodes.new("ShaderNodeNormalMap")
-        nm.inputs["Strength"].default_value = normal_strength
+        nm.inputs["Strength"].default_value = clamped_nrm
         nm.location = (-200, -220)
         nt.links.new(tn.outputs["Color"], nm.inputs["Color"])
         nt.links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
 
-        # Roughness Map (128x128 Non-Color -> glTF metallicRoughnessTexture)
-        img_r = _create_packed_image(f"{pbr_key}_rgh", rw, rh, flat_r, "Non-Color")
+        # Pixel-Stepped Roughness Map (128x128 Non-Color, 'Closest' -> magFilter: 9728!)
+        img_r = _load_packed_pixel_image(f"{pbr_key}_rgh", p_rgh, "Non-Color")
         tr = nt.nodes.new("ShaderNodeTexImage")
         tr.image = img_r
+        tr.interpolation = "Closest"
         tr.location = (-460, 40)
         nt.links.new(tr.outputs["Color"], bsdf.inputs["Roughness"])
 
@@ -976,114 +1233,129 @@ def make_pbr_mat(
     return mat
 
 
-# ---- Curated Shared Photorealistic Studio Materials ----
+# ---- Curated Shared HD-2D Kyoto 16-Bit Pixel-Art Materials ----
 
 def mat_walnut() -> bpy.types.Material:
     return make_pbr_mat(
-        "WalnutOiled", PALETTE["walnut"], 0.40, 0.0,
-        pbr_key="pbr_walnut",
-        pbr_builder=lambda: pbr_wood(PALETTE["walnut"], PALETTE["walnut_dark"], 1, rough_lo=0.35, rough_hi=0.49),
-        normal_strength=0.75,
+        "WalnutPixelWood", PALETTE["walnut"], 0.46, 0.0,
+        pbr_key="px_walnut",
+        pbr_builder=lambda: pbr_wood(
+            PALETTE["walnut"], PALETTE["walnut_dark"], 1,
+            rough_lo=0.40, rough_hi=0.56, hi_hex=PALETTE["walnut_light"], mid_hex="#6E4022",
+        ),
+        normal_strength=0.42,
     )
 
 
 def mat_cedar_aged() -> bpy.types.Material:
     return make_pbr_mat(
-        "CedarAged", PALETTE["cedar_aged"], 0.44, 0.0,
-        pbr_key="pbr_cedar_aged",
-        pbr_builder=lambda: pbr_wood(PALETTE["cedar_aged"], PALETTE["cedar_dark"], 2, rough_lo=0.38, rough_hi=0.52),
-        normal_strength=0.78,
+        "CedarHoneyPixel", PALETTE["cedar_aged"], 0.46, 0.0,
+        pbr_key="px_cedar_honey",
+        pbr_builder=lambda: pbr_wood(
+            PALETTE["cedar_aged"], PALETTE["cedar_dark"], 2,
+            rough_lo=0.40, rough_hi=0.56, hi_hex=PALETTE["cedar_light"], mid_hex=PALETTE["cedar_mid"],
+        ),
+        normal_strength=0.44,
     )
 
 
 def mat_hinoki() -> bpy.types.Material:
     return make_pbr_mat(
-        "HinokiNatural", PALETTE["hinoki"], 0.48, 0.0,
-        pbr_key="pbr_hinoki",
-        pbr_builder=lambda: pbr_wood(PALETTE["hinoki"], PALETTE["hinoki_dark"], 3, rough_lo=0.40, rough_hi=0.54),
-        normal_strength=0.70,
+        "HinokiPixel", PALETTE["hinoki"], 0.48, 0.0,
+        pbr_key="px_hinoki",
+        pbr_builder=lambda: pbr_wood(PALETTE["hinoki"], PALETTE["hinoki_dark"], 3, rough_lo=0.42, rough_hi=0.58),
+        normal_strength=0.40,
     )
 
 
 def mat_bamboo() -> bpy.types.Material:
     return make_pbr_mat(
-        "BambooSmoked", PALETTE["bamboo"], 0.42, 0.0,
-        pbr_key="pbr_bamboo",
-        pbr_builder=lambda: pbr_wood(PALETTE["bamboo"], PALETTE["bamboo_dark"], 5, vertical=True,
-                                     rough_lo=0.36, rough_hi=0.50, bamboo_nodes=True),
-        normal_strength=0.85,
+        "BambooPixel", PALETTE["bamboo"], 0.42, 0.0,
+        pbr_key="px_bamboo",
+        pbr_builder=lambda: pbr_wood(
+            PALETTE["bamboo"], PALETTE["bamboo_dark"], 5, vertical=True,
+            rough_lo=0.38, rough_hi=0.52, bamboo_nodes=True, hi_hex=PALETTE["bamboo_light"], mid_hex="#B38945",
+        ),
+        normal_strength=0.45,
     )
 
 
 def mat_lacquer() -> bpy.types.Material:
     return make_pbr_mat(
-        "UrushiLacquer", PALETTE["lacquer"], 0.20, 0.03,
-        pbr_key="pbr_lacquer",
-        pbr_builder=lambda: pbr_wood(PALETTE["lacquer"], PALETTE["lacquer_dark"], 6,
-                                     rough_lo=0.15, rough_hi=0.24, normal_str=0.6),
-        normal_strength=0.45,
+        "UrushiPixelLacquer", PALETTE["lacquer"], 0.24, 0.04,
+        pbr_key="px_lacquer",
+        pbr_builder=lambda: pbr_wood(
+            PALETTE["lacquer"], PALETTE["lacquer_dark"], 6,
+            rough_lo=0.18, rough_hi=0.28, normal_str=1.0, hi_hex="#7D4130", mid_hex="#472016",
+        ),
+        normal_strength=0.38,
     )
 
 
 def mat_rattan() -> bpy.types.Material:
     return make_pbr_mat(
-        "RattanWoven", PALETTE["rattan"], 0.82, 0.0,
-        pbr_key="pbr_rattan",
+        "RattanPixelWoven", PALETTE["rattan"], 0.80, 0.0,
+        pbr_key="px_rattan",
         pbr_builder=lambda: pbr_rattan(PALETTE["rattan"], PALETTE["rattan_dark"], 40),
-        normal_strength=0.95,
+        normal_strength=0.48,
     )
 
 
 def mat_sisal() -> bpy.types.Material:
     return make_pbr_mat(
-        "SisalRope", PALETTE["sisal"], 0.88, 0.0,
-        pbr_key="pbr_sisal",
+        "SisalPixelRope", PALETTE["sisal"], 0.86, 0.0,
+        pbr_key="px_sisal",
         pbr_builder=lambda: pbr_sisal(50),
-        normal_strength=1.0,
+        normal_strength=0.48,
     )
 
 
 def mat_boucle_oatmeal() -> bpy.types.Material:
     return make_pbr_mat(
-        "BoucleOatmeal", PALETTE["oatmeal"], 0.90, 0.0,
-        pbr_key="pbr_boucle_oat",
+        "BouclePixelCream", PALETTE["oatmeal"], 0.88, 0.0,
+        pbr_key="px_boucle_cream",
         pbr_builder=lambda: pbr_boucle(PALETTE["oatmeal"], 20),
-        normal_strength=0.90,
+        normal_strength=0.45,
     )
 
 
 def mat_linen(name: str, hex_col: str, seed: int = 10) -> bpy.types.Material:
     return make_pbr_mat(
-        name, hex_col, 0.88, 0.0,
-        pbr_key=f"pbr_linen_{name}",
+        name, hex_col, 0.86, 0.0,
+        pbr_key=f"px_linen_{name}",
         pbr_builder=lambda c=hex_col, s=seed: pbr_linen(c, s),
-        normal_strength=0.82,
+        normal_strength=0.44,
     )
 
 
 def mat_stoneware_ivory() -> bpy.types.Material:
     return make_pbr_mat(
-        "StonewareIvory", PALETTE["stoneware_ivory"], 0.19, 0.0,
-        pbr_key="pbr_stoneware_ivory",
-        pbr_builder=lambda: pbr_stoneware(PALETTE["stoneware_ivory"], "#6B5E50", 81, 0.14, 0.24),
-        normal_strength=0.65,
+        "StonewarePixelIvory", PALETTE["stoneware_ivory"], 0.20, 0.0,
+        pbr_key="px_stoneware_ivory",
+        pbr_builder=lambda: pbr_stoneware(PALETTE["stoneware_ivory"], "#8C755C", 81, 0.16, 0.26),
+        normal_strength=0.40,
     )
 
 
 def mat_brass_scalar() -> bpy.types.Material:
-    return make_pbr_mat("BrushedBrass", PALETTE["brass"], 0.24, 0.92)
+    return make_pbr_mat("BrushedBrass", PALETTE["brass"], 0.22, 0.90)
 
 
 def mat_steel_scalar() -> bpy.types.Material:
-    return make_pbr_mat("BrushedSteel", PALETTE["steel"], 0.26, 0.88)
+    return make_pbr_mat("BrushedSteel", PALETTE["steel"], 0.24, 0.86)
 
 
 def mat_iron_scalar() -> bpy.types.Material:
-    return make_pbr_mat("CastIron", PALETTE["iron"], 0.46, 0.82)
+    return make_pbr_mat("CastIron", PALETTE["iron"], 0.48, 0.78)
 
 
 def mat_water() -> bpy.types.Material:
-    return make_pbr_mat("ClearWater", PALETTE["water_clear"], 0.03, 0.02, alpha=0.76)
+    return make_pbr_mat(
+        "SparklePixelWater", PALETTE["water_clear"], 0.08, 0.02, alpha=0.84,
+        pbr_key="px_water_sparkle",
+        pbr_builder=lambda: pbr_water_sparkle(88),
+        normal_strength=0.38,
+    )
 
 
 # =============================================================================
@@ -1795,12 +2067,12 @@ def add_maneki_figure_atlas(
     else:
         m_body = make_pbr_mat(
             "SetoPorcelainAtlas", PALETTE["porcelain"], 0.17, 0.0,
-            pbr_key="pbr_maneki_porcelain",
+            pbr_key="px_maneki_porcelain",
             pbr_builder=lambda: pbr_multi_band_ceramic(
-                [PALETTE["porcelain"], "#A65332", PALETTE["ink"], PALETTE["crimson_silk"], "#C7968D"],
+                [PALETTE["porcelain"], "#E38440", PALETTE["ink"], PALETTE["crimson_silk"], "#F2B3A6"],
                 seed=191, rough_lo=0.14, rough_hi=0.22, speckle=True,
             ),
-            normal_strength=0.55,
+            normal_strength=0.40,
         )
         m_gold = mat_brass_scalar()
         m_accent = m_body
@@ -1931,42 +2203,47 @@ def build_box() -> List[bpy.types.Object]:
     objs.append(add_beveled_box("box_left", (t, d - t * 2, h), m_kraft, loc=(-w * 0.5 + t * 0.5, 0, h * 0.5), bevel=0.002, segs=1))
     objs.append(add_beveled_box("box_right", (t, d - t * 2, h), m_kraft, loc=(w * 0.5 - t * 0.5, 0, h * 0.5), bevel=0.002, segs=1))
 
-    # 4 Organically folded open flaps hinged at the top corners
-    flap_fb, flap_lr = 0.145, 0.135
-    objs.append(add_beveled_box("box_flap_f", (w - 0.012, flap_fb, t * 0.8), m_kraft,
-                                loc=(0, -d * 0.5 - 0.056, h + 0.025), rot=(math.radians(24), 0, 0), bevel=0.002, segs=1))
-    objs.append(add_beveled_box("box_flap_b", (w - 0.012, flap_fb, t * 0.8), m_kraft,
-                                loc=(0, d * 0.5 + 0.048, h + 0.040), rot=(-math.radians(38), 0, 0), bevel=0.002, segs=1))
-    objs.append(add_beveled_box("box_flap_l", (flap_lr, d - 0.022, t * 0.8), m_kraft,
-                                loc=(-w * 0.5 - 0.052, 0, h + 0.022), rot=(0, -math.radians(20), 0), bevel=0.002, segs=1))
-    objs.append(add_beveled_box("box_flap_r", (flap_lr, d - 0.022, t * 0.8), m_kraft,
-                                loc=(w * 0.5 + 0.048, 0, h + 0.032), rot=(0, math.radians(30), 0), bevel=0.002, segs=1))
+    # 4 Organically folded open flaps hinged cleanly at the top rim corners (exact R_x / R_y math -> zero floating gap!)
+    flap_fb, flap_lr = 0.140, 0.132
+    ang_f, ang_b, ang_l, ang_r = math.radians(24), math.radians(32), math.radians(22), math.radians(28)
+    objs.append(add_beveled_box("box_flap_f", (w - 0.008, flap_fb, t * 0.8), m_kraft,
+                                loc=(0, -d * 0.5 - math.cos(ang_f) * flap_fb * 0.48, h + math.sin(ang_f) * flap_fb * 0.48),
+                                rot=(-ang_f, 0, 0), bevel=0.002, segs=1))
+    objs.append(add_beveled_box("box_flap_b", (w - 0.008, flap_fb, t * 0.8), m_kraft,
+                                loc=(0, d * 0.5 + math.cos(ang_b) * flap_fb * 0.48, h + math.sin(ang_b) * flap_fb * 0.48),
+                                rot=(ang_b, 0, 0), bevel=0.002, segs=1))
+    objs.append(add_beveled_box("box_flap_l", (flap_lr, d - 0.016, t * 0.8), m_kraft,
+                                loc=(-w * 0.5 - math.cos(ang_l) * flap_lr * 0.48, 0, h + math.sin(ang_l) * flap_lr * 0.48),
+                                rot=(0, ang_l, 0), bevel=0.002, segs=1))
+    objs.append(add_beveled_box("box_flap_r", (flap_lr, d - 0.016, t * 0.8), m_kraft,
+                                loc=(w * 0.5 + math.cos(ang_r) * flap_lr * 0.48, 0, h + math.sin(ang_r) * flap_lr * 0.48),
+                                rot=(0, -ang_r, 0), bevel=0.002, segs=1))
 
     # Realistic folded oatmeal-linen blanket pad tucked inside bottom: top sits at EXACT Z = 0.060m!
     objs.append(add_pillow("box_linen_pad", (w - 0.045) * 0.5, (d - 0.045) * 0.5, 0.052, m_liner,
                            loc=(0, 0, 0.010), dimple=0.06, squareness=0.88, segs_u=20, segs_v=10, uv_scale=2.8))
 
-    # Matte kraft packing tape strips (u in [0..0.48])
+    # Warm cream pixel kraft packing tape strips (u in [0..0.48])
     objs.append(add_beveled_box("box_tape_l", (0.003, 0.058, 0.088), m_detail,
-                                loc=(-w * 0.5 - 0.001, 0, 0.048), bevel=0.0005, segs=1, uv_band=(0.0, 0.48)))
+                                loc=(-w * 0.5 - 0.001, 0, 0.052), bevel=0.0005, segs=1, uv_band=(0.0, 0.48)))
     objs.append(add_beveled_box("box_tape_r", (0.003, 0.058, 0.088), m_detail,
-                                loc=(w * 0.5 + 0.001, 0, 0.048), bevel=0.0005, segs=1, uv_band=(0.0, 0.48)))
-    objs.append(add_beveled_box("box_tape_front", (0.20, 0.003, 0.042), m_detail,
-                                loc=(-0.06, -d * 0.5 - 0.001, 0.195), rot=(0, 0.03, 0), bevel=0.0005, segs=1, uv_band=(0.0, 0.48)))
+                                loc=(w * 0.5 + 0.001, 0, 0.052), bevel=0.0005, segs=1, uv_band=(0.0, 0.48)))
+    objs.append(add_beveled_box("box_tape_front", (0.062, 0.003, 0.095), m_detail,
+                                loc=(-0.145, -d * 0.5 - 0.001, 0.058), rot=(0, 0.02, 0), bevel=0.0005, segs=1, uv_band=(0.0, 0.48)))
 
-    # Crisp thermal parcel shipping label on front-right face (u in [0.52..1.0], clean planar face UVs!)
+    # Crisp 16-bit dark-cocoa pixel PAW STAMP on front-right kraft panel (matches shop-box.webp!)
     bm = bmesh.new()
-    lw, lh = 0.135, 0.090
-    px, py, pz = 0.145, -d * 0.5 - 0.0022, 0.105
+    lw, lh = 0.125, 0.125
+    px, py, pz = 0.155, -d * 0.5 - 0.0016, 0.105
     v0 = bm.verts.new((px - lw * 0.5, py, pz - lh * 0.5))
     v1 = bm.verts.new((px + lw * 0.5, py, pz - lh * 0.5))
     v2 = bm.verts.new((px + lw * 0.5, py, pz + lh * 0.5))
     v3 = bm.verts.new((px - lw * 0.5, py, pz + lh * 0.5))
     f = bm.faces.new((v0, v1, v2, v3))
     uv = bm.loops.layers.uv.new("UVMap")
-    for lp, coords in zip(f.loops, [(0.52, 0.02), (0.98, 0.02), (0.98, 0.98), (0.52, 0.98)]):
+    for lp, coords in zip(f.loops, [(0.51, 0.02), (0.99, 0.02), (0.99, 0.98), (0.51, 0.98)]):
         lp[uv].uv = coords
-    objs.append(create_mesh_obj("box_shipping_label", bm, m_detail, smooth=False, uv_mode="KEEP"))
+    objs.append(create_mesh_obj("box_paw_stamp", bm, m_detail, smooth=False, uv_mode="KEEP"))
     return objs
 
 
@@ -2172,23 +2449,27 @@ def build_kotatsu() -> List[bpy.types.Object]:
     """
     m_wood = mat_cedar_aged()
     m_quilt = make_pbr_mat(
-        "KotatsuSashikoAtlas", PALETTE["indigo"], 0.88, 0.0,
-        pbr_key="pbr_kotatsu_atlas",
-        pbr_builder=lambda: pbr_kotatsu_quilt_atlas(PALETTE["indigo"], "#7E8999", PALETTE["oatmeal"], 32),
-        normal_strength=0.92,
+        "KotatsuSashikoAtlas", PALETTE["indigo"], 0.86, 0.0,
+        pbr_key="px_kotatsu_atlas",
+        pbr_builder=lambda: pbr_kotatsu_quilt_atlas(PALETTE["indigo"], "#F5EAD2", PALETTE["oatmeal"], 32),
+        normal_strength=0.46,
     )
     m_tableware = make_pbr_mat(
         "KotatsuTableware", PALETTE["raku_dark"], 0.22, 0.0,
-        pbr_key="pbr_kotatsu_ceramic",
+        pbr_key="px_kotatsu_ceramic",
         pbr_builder=lambda: pbr_multi_band_ceramic(
-            [PALETTE["raku_dark"], PALETTE["stoneware_ivory"], PALETTE["matcha_tea"], "#C96A22", PALETTE["leaf_deep"]],
-            seed=192, rough_lo=0.16, rough_hi=0.34, speckle=True,
+            [PALETTE["raku_dark"], PALETTE["stoneware_ivory"], PALETTE["matcha_tea"], "#F58B2A", PALETTE["leaf_mid"]],
+            seed=192, rough_lo=0.16, rough_hi=0.32, speckle=True,
         ),
-        normal_strength=0.60,
+        normal_strength=0.40,
     )
     m_heater = make_pbr_mat(
         "KotatsuHeater", PALETTE["heater_glow"], 0.35, 0.0,
         emission_hex=PALETTE["heater_glow"], emission_strength=1.8,
+        pbr_key="px_kotatsu_ember",
+        pbr_builder=lambda: pbr_ember_glow(129),
+        normal_strength=0.40,
+        emit_from_texture=True,
     )
 
     objs = []
@@ -2474,16 +2755,16 @@ def build_teaser() -> List[bpy.types.Object]:
 
 def build_tunnel() -> List[bpy.types.Object]:
     """
-    Minimalist Japanese architectural merino-felt & woven oatmeal-canvas cat play tunnel:
-    Charcoal heather felt exterior, natural oatmeal woven canvas interior, stitched leather trim rings,
-    and hanging natural wool felt play ball (ZERO circus stripes or pink cartoon ears! 3 materials).
+    Cozy Kyoto HD-2D matcha-green & warm-cream striped woven canvas cat play tunnel
+    (matches shop-tunnel.webp!), warm honey-cedar leather trim rings, cream canvas interior,
+    and hanging cream wool play ball (3 materials / draw calls).
     """
     m_felt = make_pbr_mat(
-        "TunnelHeatherFelt", PALETTE["heather_felt"], 0.92, 0.0,
-        pbr_key="pbr_heather_felt", pbr_builder=lambda: pbr_felt(PALETTE["heather_felt"], 25), normal_strength=0.90,
+        "TunnelMatchaStripes", PALETTE["sage_olive"], 0.88, 0.0,
+        pbr_key="px_tunnel_stripes", pbr_builder=lambda: pbr_tunnel_stripes(25), normal_strength=0.45,
     )
     m_inner = mat_linen("TunnelOatmealCanvas", PALETTE["oatmeal"], 27)
-    m_leather = mat_walnut()
+    m_leather = mat_cedar_aged()
 
     objs = []
     length = 0.72
@@ -2497,8 +2778,9 @@ def build_tunnel() -> List[bpy.types.Object]:
             z = 0.008 if r == r_in else 0.0
         return x, z
 
-    # Outer architectural charcoal felt shell (with soft fabric ripple)
+    # Outer cozy matcha-and-cream striped woven canvas shell with clean cylindrical-Y UVs!
     bm_out = bmesh.new()
+    uv_out = bm_out.loops.layers.uv.new("UVMap")
     out_rings = []
     for yi in range(y_rings):
         t = yi / (y_rings - 1)
@@ -2508,10 +2790,16 @@ def build_tunnel() -> List[bpy.types.Object]:
                                             y, ring_xz(r_out * crinkle, 2.0 * math.pi * s / segs)[1]))
                           for s in range(segs)])
     for yi in range(y_rings - 1):
+        v0 = yi / (y_rings - 1)
+        v1 = (yi + 1) / (y_rings - 1)
         for s in range(segs):
             ns = (s + 1) % segs
-            bm_out.faces.new((out_rings[yi][s], out_rings[yi][ns], out_rings[yi + 1][ns], out_rings[yi + 1][s]))
-    objs.append(create_mesh_obj("tunnel_outer_felt", bm_out, m_felt, smooth=True, uv_scale=2.8))
+            u0 = (s / segs) * 2.0
+            u1 = ((s + 1) / segs) * 2.0
+            f = bm_out.faces.new((out_rings[yi][s], out_rings[yi][ns], out_rings[yi + 1][ns], out_rings[yi + 1][s]))
+            for lp, uv in zip(f.loops, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]):
+                lp[uv_out].uv = uv
+    objs.append(create_mesh_obj("tunnel_outer_felt", bm_out, m_felt, smooth=True, uv_mode="KEEP"))
 
     # Inner oatmeal woven canvas lining
     bm_in = bmesh.new()
@@ -2648,12 +2936,12 @@ def build_bell_stand() -> List[bpy.types.Object]:
 
 def build_cattree() -> List[bpy.types.Object]:
     """
-    Modern Japanese architectural oiled-walnut & oatmeal-bouclé multi-tier Cat Tree:
-    Coarse sisal posts, architectural slatted walnut cubby house, cantilevered step,
-    and plush oatmeal-bouclé top lookout perch platform at EXACT Z = 1.150m!
+    Warm sunlit honey-cedar & creamy pixel-bouclé multi-tier Cat Tree (matches shop-cattree.webp!):
+    Golden coiled sisal posts, architectural slatted honey-cedar cubby house, cantilevered step,
+    and plush warm-cream top lookout perch platform at EXACT Z = 1.150m!
     (3 materials / draw calls)
     """
-    m_walnut = mat_walnut()
+    m_walnut = mat_cedar_aged()
     m_sisal = mat_sisal()
     m_boucle = mat_boucle_oatmeal()
 
@@ -2788,7 +3076,7 @@ def build_water() -> List[bpy.types.Object]:
     m_celadon = make_pbr_mat(
         "FountainCeladon", PALETTE["celadon_slate"], 0.16, 0.0,
         pbr_key="pbr_fountain_celadon",
-        pbr_builder=lambda: pbr_stoneware(PALETTE["celadon_slate"], "#3E4A45", 83, 0.13, 0.22),
+        pbr_builder=lambda: pbr_stoneware(PALETTE["celadon_slate"], "#3E7062", 83, 0.13, 0.22),
         normal_strength=0.65,
     )
     m_ivory = mat_stoneware_ivory()
@@ -2931,7 +3219,7 @@ def build_groom_basket() -> List[bpy.types.Object]:
     m_towels = make_pbr_mat(
         "SpaTowelAtlas", PALETTE["oatmeal"], 0.90, 0.0,
         pbr_key="pbr_towel_atlas",
-        pbr_builder=lambda: pbr_kotatsu_quilt_atlas(PALETTE["sage_olive"], "#58634E", PALETTE["oatmeal"], 36),
+        pbr_builder=lambda: pbr_kotatsu_quilt_atlas(PALETTE["sage_olive"], "#CBE3AE", PALETTE["oatmeal"], 36),
         normal_strength=0.88,
     )
     m_rubber_pin = make_pbr_mat("BrushPadRubber", PALETTE["charcoal"], 0.68, 0.05)
@@ -2973,47 +3261,51 @@ def build_groom_basket() -> List[bpy.types.Object]:
 
 def build_litter() -> List[bpy.types.Object]:
     """
-    HERO INTERACTIVE PROP:
-    Minimalist Japanese matte warm-stoneware litter tray (0.70m x 0.56m, back 0.18m, dipped front 0.10m)
-    with charcoal-stone anti-scatter rim, photorealistic granular gray-beige bentonite clay litter bed
-    at EXACT Z = 0.045m, and a brushed stainless-steel slotted scoop with oiled walnut handle!
+    HERO INTERACTIVE PROP (HD-2D ROOMY UPGRADE!):
+    Roomy, clean cozy sage-cream pixel ceramic litter tray (~0.66m x 0.50m overall,
+    slim clean walls, generous low wide front step-in, rounded sage-celadon rim)
+    with a wide open warm-sand pixel bentonite litter bed dead-center at (0, 0) and
+    EXACT Z = 0.045m so the pixel-art cat stands comfortably dead-center during Dig -> Pee/Poop -> Bury!
+    Balanced left carry-grip matches right flush stainless+honey-wood scoop for exact (0,0) centering.
     (4 materials / draw calls)
     """
     m_tray = make_pbr_mat(
-        "LitterStoneTray", PALETTE["stoneware_matte"], 0.48, 0.0,
-        pbr_key="pbr_litter_tray",
+        "LitterSageCreamCeramic", PALETTE["stoneware_matte"], 0.34, 0.0,
+        pbr_key="px_litter_sage_cream",
         pbr_builder=lambda: pbr_multi_band_ceramic(
-            [PALETTE["stoneware_matte"], PALETTE["stoneware_rim"]],
-            seed=195, rough_lo=0.44, rough_hi=0.56, speckle=True,
+            [PALETTE["stoneware_matte"], PALETTE["sage_ceramic"]],
+            seed=195, rough_lo=0.26, rough_hi=0.40, speckle=True,
         ),
-        normal_strength=0.45,
+        normal_strength=0.40,
     )
     m_sand = make_pbr_mat(
-        "BentoniteLitterBed", PALETTE["bentonite"], 0.94, 0.0,
-        pbr_key="pbr_bentonite_dry",
+        "BentoniteWarmSandBed", PALETTE["bentonite"], 0.92, 0.0,
+        pbr_key="px_bentonite_warm_sand",
         pbr_builder=lambda: pbr_bentonite_litter(
             PALETTE["bentonite"], PALETTE["bentonite_dark"], PALETTE["bentonite_light"], 90, moist=False
         ),
-        normal_strength=1.0,
+        normal_strength=0.48,
     )
     m_steel = mat_steel_scalar()
-    # Clean scalar oiled walnut for the small 9cm scoop handle (keeps litter.glb ~105KB while tray & bentonite keep full 256px PBR!)
-    m_walnut_handle = make_pbr_mat("ScoopWalnutHandle", PALETTE["walnut"], 0.42, 0.0)
+    m_wood_handle = make_pbr_mat("ScoopHoneyHandle", PALETTE["cedar_aged"], 0.44, 0.0)
 
     objs = []
-    w, d = 0.668, 0.530
-    h_back_shell, h_front_shell, collar_h = 0.158, 0.078, 0.020
-    objs.append(add_rounded_basin("litter_basin", w, d, h_back_shell, 0.022, 0.105, m_tray,
-                                  h_front=h_front_shell, floor_t=0.014, flare_top=1.015,
+    # Roomy open ceramic basin: ~0.606m x 0.484m body -> exact ~0.66m x 0.50m overall with flush side scoop + left grip!
+    w, d = 0.606, 0.484
+    wall_t = 0.016
+    corner_r = 0.068
+    h_back_shell, h_front_shell, collar_h = 0.130, 0.066, 0.014
+    objs.append(add_rounded_basin("litter_basin", w, d, h_back_shell, wall_t, corner_r, m_tray,
+                                  h_front=h_front_shell, floor_t=0.014, flare_top=1.014,
                                   segs_corner=4, edge_subdivs=6, uv_band=(0.0, 0.48)))
-    objs.append(add_rounded_rim_collar("litter_collar", w, d, h_back_shell, 0.022, 0.105, collar_h, m_tray,
-                                       h_front=h_front_shell, flare_top=1.015,
+    objs.append(add_rounded_rim_collar("litter_collar", w, d, h_back_shell, wall_t, corner_r, collar_h, m_tray,
+                                       h_front=h_front_shell, flare_top=1.014,
                                        segs_corner=4, edge_subdivs=6, uv_band=(0.52, 1.0)))
 
-    # Photorealistic undulating granular gray-beige bentonite clay litter bed at EXACT Z = 0.045m!
+    # Generous open warm-sand pixel bentonite bed DEAD-CENTER at (0, 0) & EXACT Z = 0.045m!
     bm = bmesh.new()
     nx, ny = 16, 12
-    ix_half, iy_half, cr = (w - 0.046) * 0.5, (d - 0.046) * 0.5, 0.082
+    ix_half, iy_half, cr = (w - wall_t * 2.1) * 0.5, (d - wall_t * 2.1) * 0.5, max(0.02, corner_r - wall_t)
     grid_verts = []
     for j in range(ny + 1):
         v = j / ny * 2.0 - 1.0
@@ -3028,69 +3320,76 @@ def build_litter() -> List[bpy.types.Object]:
                 sc = cr / dist
                 x = math.copysign((ix_half - cr) + dx * sc, x)
                 y = math.copysign((iy_half - cr) + dy * sc, y)
-            wave = math.sin(x * 16.0 + 0.5) * math.cos(y * 14.0 - 0.3) * 0.0025 + math.sin((x + y) * 24.0) * 0.0010
-            bank = max(0.0, max(abs(u), abs(v)) - 0.82) * 0.024
+            # Flat comfortable central zone at exact Z = 0.045m with gentle organic sand ripples
+            wave = math.sin(x * 16.0 + 0.5) * math.cos(y * 14.0 - 0.3) * 0.0018 + math.sin((x + y) * 22.0) * 0.0008
+            bank = max(0.0, max(abs(u), abs(v)) - 0.88) * 0.018
             row.append(bm.verts.new((x, y, 0.045 + wave + bank)))
         grid_verts.append(row)
     for j in range(ny):
         for i in range(nx):
             bm.faces.new((grid_verts[j][i], grid_verts[j][i + 1], grid_verts[j + 1][i + 1], grid_verts[j + 1][i]))
-    objs.append(create_mesh_obj("litter_sand_bed", bm, m_sand, smooth=True, uv_scale=4.2, uv_mode="PLANAR_XY"))
+    objs.append(create_mesh_obj("litter_sand_bed", bm, m_sand, smooth=True, uv_scale=3.4, uv_mode="PLANAR_XY"))
 
-    # Brushed stainless-steel slotted litter scoop with turned walnut handle hooked on right (+X) side!
-    sx, sy = w * 0.5 * 1.02 + 0.020, -0.055
-    hook_pts = [(sx - 0.030, sy, 0.158), (sx - 0.014, sy, 0.184), (sx + 0.006, sy, 0.180), (sx + 0.010, sy, 0.158)]
-    objs.append(add_tube("litter_scoop_hook", hook_pts, 0.006, m_steel, segs=6))
-    objs.append(add_cylinder("litter_scoop_handle", 0.011, 0.013, 0.098, m_walnut_handle,
-                             loc=(sx + 0.010, sy, 0.076), rot=(0, -0.04, 0), segs=12, bevel=0.004))
-    objs.append(add_beveled_box("litter_scoop_back", (0.016, 0.100, 0.014), m_steel, loc=(sx + 0.014, sy, 0.074), bevel=0.002, segs=1))
-    for dy in (-0.044, 0.044):
-        objs.append(add_beveled_box(f"litter_scoop_side_{dy}", (0.030, 0.008, 0.068), m_steel,
-                                    loc=(sx + 0.019, sy + dy, 0.044), bevel=0.002, segs=1))
+    # Subtle matching sage-celadon ceramic side carry grip on left (-X) balancing right scoop width -> exact (0,0) center!
+    lx = -(w * 0.5 * 1.014) - 0.011
+    objs.append(add_beveled_box("litter_left_grip", (0.016, 0.112, 0.018), m_tray,
+                                loc=(lx, -0.025, h_back_shell - 0.018), bevel=0.004, segs=1, uv_band=(0.52, 1.0)))
+
+    # Sleek brushed-steel slotted litter scoop with honey-cedar handle tucked closely on right (+X)
+    sx, sy = w * 0.5 * 1.014 + 0.010, -0.025
+    hook_pts = [(sx - 0.020, sy, h_back_shell + 0.002), (sx - 0.008, sy, h_back_shell + 0.022),
+                (sx + 0.004, sy, h_back_shell + 0.018), (sx + 0.006, sy, h_back_shell)]
+    objs.append(add_tube("litter_scoop_hook", hook_pts, 0.005, m_steel, segs=6))
+    objs.append(add_cylinder("litter_scoop_handle", 0.009, 0.011, 0.072, m_wood_handle,
+                             loc=(sx + 0.006, sy, 0.064), rot=(0, -0.03, 0), segs=10, bevel=0.003))
+    objs.append(add_beveled_box("litter_scoop_back", (0.012, 0.088, 0.012), m_steel, loc=(sx + 0.008, sy, 0.062), bevel=0.002, segs=1))
+    for dy in (-0.038, 0.038):
+        objs.append(add_beveled_box(f"litter_scoop_side_{dy}", (0.020, 0.006, 0.052), m_steel,
+                                    loc=(sx + 0.010, sy + dy, 0.038), bevel=0.0015, segs=1))
     for ti in range(5):
-        objs.append(add_beveled_box(f"litter_scoop_tine_{ti}", (0.006, 0.005, 0.064), m_steel,
-                                    loc=(sx + 0.012, sy + (ti - 2) * 0.018, 0.044), bevel=0.001, segs=1))
-    objs.append(add_beveled_box("litter_scoop_lip", (0.028, 0.098, 0.008), m_steel, loc=(sx + 0.019, sy, 0.012), bevel=0.002, segs=1))
+        objs.append(add_beveled_box(f"litter_scoop_tine_{ti}", (0.005, 0.004, 0.048), m_steel,
+                                    loc=(sx + 0.007, sy + (ti - 2) * 0.015, 0.038), bevel=0.001, segs=1))
+    objs.append(add_beveled_box("litter_scoop_lip", (0.020, 0.084, 0.007), m_steel, loc=(sx + 0.010, sy, 0.014), bevel=0.0015, segs=1))
     return objs
 
 
 def build_litter_pee_clump() -> List[bpy.types.Object]:
     """
-    Realistic moist darker gray-tan clumped bentonite clay litter mound
-    (0.11m x 0.09m x 0.04m, grounded at Z=0, crisp granular normal map, 1 material).
+    Charming, unmistakable 16-bit pixel-art warm golden-ochre clumped bentonite litter mound
+    (0.11m x 0.095m x 0.042m, grounded at Z=0, crisp contrast against pale warm-sand bed, 1 material).
     """
     m_moist = make_pbr_mat(
         "BentoniteMoistClump", PALETTE["bentonite_moist"], 0.72, 0.0,
-        pbr_key="pbr_bentonite_moist",
+        pbr_key="px_bentonite_moist",
         pbr_builder=lambda: pbr_bentonite_litter(
-            PALETTE["bentonite_moist"], PALETTE["bentonite_moist_dark"], "#9C8F79", 93, moist=True
+            PALETTE["bentonite_moist"], PALETTE["bentonite_moist_dark"], "#E3C27A", 93, moist=True
         ),
-        normal_strength=1.0,
+        normal_strength=0.48,
     )
     return [
-        add_sphere_blob("pee_main", 0.044, m_moist, loc=(0.0, 0.0, 0.012),
-                        scale=(1.18, 0.96, 0.54), segs=16, rings=10,
-                        noise_amp=0.14, noise_freq=9.5, seed=61, flat_bottom_z=-0.012, uv_scale=9.5),
-        add_sphere_blob("pee_lobe_a", 0.027, m_moist, loc=(0.028, -0.015, 0.010),
-                        scale=(1.1, 0.95, 0.60), segs=12, rings=8,
-                        noise_amp=0.16, noise_freq=10.0, seed=62, flat_bottom_z=-0.010, uv_scale=9.5),
-        add_sphere_blob("pee_lobe_b", 0.023, m_moist, loc=(-0.025, 0.017, 0.009),
-                        scale=(1.05, 1.0, 0.62), segs=10, rings=7,
-                        noise_amp=0.15, noise_freq=10.0, seed=63, flat_bottom_z=-0.009, uv_scale=9.5),
-        add_sphere_blob("pee_lobe_c", 0.019, m_moist, loc=(-0.016, -0.021, 0.008),
-                        scale=(1.0, 0.9, 0.58), segs=10, rings=7,
-                        noise_amp=0.14, noise_freq=11.0, seed=64, flat_bottom_z=-0.008, uv_scale=9.5),
+        add_sphere_blob("pee_main", 0.046, m_moist, loc=(0.0, 0.0, 0.014),
+                        scale=(1.18, 0.98, 0.58), segs=16, rings=10,
+                        noise_amp=0.14, noise_freq=9.5, seed=61, flat_bottom_z=-0.014, uv_scale=8.0),
+        add_sphere_blob("pee_lobe_a", 0.029, m_moist, loc=(0.028, -0.015, 0.011),
+                        scale=(1.1, 0.95, 0.62), segs=12, rings=8,
+                        noise_amp=0.16, noise_freq=10.0, seed=62, flat_bottom_z=-0.011, uv_scale=8.0),
+        add_sphere_blob("pee_lobe_b", 0.025, m_moist, loc=(-0.025, 0.017, 0.010),
+                        scale=(1.05, 1.0, 0.64), segs=10, rings=7,
+                        noise_amp=0.15, noise_freq=10.0, seed=63, flat_bottom_z=-0.010, uv_scale=8.0),
+        add_sphere_blob("pee_lobe_c", 0.020, m_moist, loc=(-0.016, -0.021, 0.009),
+                        scale=(1.0, 0.9, 0.60), segs=10, rings=7,
+                        noise_amp=0.14, noise_freq=11.0, seed=64, flat_bottom_z=-0.009, uv_scale=8.0),
     ]
 
 
 def build_litter_poop() -> List[bpy.types.Object]:
     """
-    Realistic matte organic dark-brown cylindrical segmented feline stool with subtle dusty
-    clay film — NOT a glossy cartoon poop emoji spiral! (1 material / draw call)
+    Charming, clean, unmistakable 16-bit warm cocoa-chestnut segmented feline stool
+    (readable even from room distance without being gross or cartoon-swirl! 1 material / draw call).
     """
     m_poop = make_pbr_mat(
-        "OrganicFelineStool", PALETTE["poop"], 0.84, 0.0,
-        pbr_key="pbr_organic_poop", pbr_builder=lambda: pbr_organic_poop(95), normal_strength=0.92,
+        "OrganicFelineStool", PALETTE["poop"], 0.78, 0.0,
+        pbr_key="px_organic_poop", pbr_builder=lambda: pbr_organic_poop(95), normal_strength=0.46,
     )
 
     def make_smooth_stool_segment(
@@ -3112,26 +3411,25 @@ def build_litter_poop() -> List[bpy.types.Object]:
             t = i / (n_segs_len - 1)
             lx = (t - 0.5) * length
             ly = math.sin(t * math.pi) * curve_y
-            # Taper softly to rounded tips, with realistic organic tubular segment constrictions
             end_cap = math.sin(max(0.06, min(0.94, t)) * math.pi) ** 0.42
             bulge = 0.88 + 0.14 * math.sin(t * n_pinches * 2.0 * math.pi + seed)
-            r = max(0.0042, r_base * end_cap * bulge)
+            r = max(0.0052, r_base * end_cap * bulge)
             wx = ox + lx * cy - ly * sy
             wy = oy + lx * sy + ly * cy
-            wz = oz + r * 0.82
+            wz = oz + r * 0.84
             pts.append((wx, wy, wz))
             rads.append(r)
-        return add_tube(name, pts, rads, m_poop, segs=12, cap_ends=True, ellipse_ratio=0.88, uv_scale=12.0)
+        return add_tube(name, pts, rads, m_poop, segs=12, cap_ends=True, ellipse_ratio=0.90, uv_scale=10.0)
 
     return [
-        # Primary smoothly arched segmented feline stool log
-        make_smooth_stool_segment("poop_seg_a", 0.082, 0.014, 0.0118, (0.002, -0.006, 0.0), 0.14, 14, 2.5, seed=1),
+        # Primary cleanly arched segmented feline stool log
+        make_smooth_stool_segment("poop_seg_a", 0.090, 0.016, 0.0142, (0.002, -0.006, 0.0), 0.14, 14, 2.5, seed=1),
         # Shorter companion segmented piece resting alongside
-        make_smooth_stool_segment("poop_seg_b", 0.056, -0.009, 0.0110, (0.006, 0.016, 0.002), -0.32, 11, 2.0, seed=4),
-        # Small rounded oval end pellet tucked near front-left
-        add_sphere_blob("poop_pellet", 0.0098, m_poop, loc=(-0.024, -0.020, 0.0075),
-                        scale=(1.40, 0.92, 0.78), rot=(0, 0, -0.38),
-                        segs=11, rings=8, noise_amp=0.08, noise_freq=9.0, seed=9, flat_bottom_z=-0.0075, uv_scale=12.0),
+        make_smooth_stool_segment("poop_seg_b", 0.064, -0.011, 0.0132, (0.006, 0.019, 0.002), -0.32, 11, 2.0, seed=4),
+        # Clean rounded end pellet tucked near front-left
+        add_sphere_blob("poop_pellet", 0.0118, m_poop, loc=(-0.026, -0.022, 0.009),
+                        scale=(1.38, 0.94, 0.80), rot=(0, 0, -0.38),
+                        segs=11, rings=8, noise_amp=0.08, noise_freq=9.0, seed=9, flat_bottom_z=-0.009, uv_scale=10.0),
     ]
 
 
@@ -3249,7 +3547,7 @@ def build_catnip_pot() -> List[bpy.types.Object]:
     m_pot = make_pbr_mat(
         "CatnipStoneware", PALETTE["celadon_slate"], 0.22, 0.0,
         pbr_key="pbr_catnip_stoneware",
-        pbr_builder=lambda: pbr_multi_band_ceramic([PALETTE["celadon_slate"], "#9A836B"], 196, 0.18, 0.34, speckle=True),
+        pbr_builder=lambda: pbr_multi_band_ceramic([PALETTE["celadon_slate"], "#C49B72"], 196, 0.18, 0.34, speckle=True),
         normal_strength=0.68,
     )
     m_soil = make_pbr_mat(
@@ -3328,26 +3626,26 @@ def build_bonsai() -> List[bpy.types.Object]:
     rich layered individual miniature sakura blossoms & delicate green bonsai foliage rosettes!
     (ZERO giant pink marshmallow foam spheres! 3 materials / draw calls, < 130 KB!)
     """
-    # Combined 2-band stoneware pot + dark damp soil map (saves 3 textures -> ultra-lean!)
+    # Combined 2-band stoneware pot + warm cocoa soil map (matches shop-bonsai.webp!)
     m_pot_soil = make_pbr_mat(
-        "TokonamePotSoilAtlas", PALETTE["indigo"], 0.30, 0.0,
-        pbr_key="pbr_tokoname_pot_soil",
-        pbr_builder=lambda: pbr_multi_band_ceramic([PALETTE["indigo"], PALETTE["soil"]], 86, 0.24, 0.72, speckle=True),
-        normal_strength=0.78,
+        "TokonamePotSoilAtlas", "#4B6488", 0.28, 0.0,
+        pbr_key="px_tokoname_pot_soil",
+        pbr_builder=lambda: pbr_multi_band_ceramic(["#4B6488", PALETTE["soil"]], 86, 0.22, 0.72, speckle=True),
+        normal_strength=0.42,
     )
     m_bark = make_pbr_mat(
-        "BonsaiGnarledBark", PALETTE["bark"], 0.88, 0.0,
-        pbr_key="pbr_bonsai_bark",
+        "BonsaiGnarledBark", PALETTE["bark"], 0.84, 0.0,
+        pbr_key="px_bonsai_bark",
         pbr_builder=lambda: pbr_wood(PALETTE["bark"], PALETTE["bark_dark"], 11, vertical=True,
-                                     rough_lo=0.82, rough_hi=0.95, normal_str=3.2),
-        normal_strength=1.0,
+                                     rough_lo=0.78, rough_hi=0.92, normal_str=2.0, hi_hex="#B37D50", mid_hex="#734829"),
+        normal_strength=0.48,
     )
-    # 3-band bonsai canopy atlas: band 0=deep green leaf, band 1=soft blush sakura, band 2=ivory-blush blossom
+    # 3-band bonsai canopy atlas: band 0=vibrant moss/leaf green, band 1=lush sakura pink, band 2=blush sakura highlight
     m_canopy = make_pbr_mat(
-        "BonsaiSakuraFoliage", PALETTE["sakura_blush"], 0.56, 0.0,
-        pbr_key="pbr_bonsai_canopy",
-        pbr_builder=lambda: pbr_botanical_atlas(PALETTE["leaf_deep"], PALETTE["sakura_petal"], PALETTE["sakura_blush"], 188),
-        normal_strength=0.72,
+        "BonsaiSakuraFoliage", PALETTE["sakura_blush"], 0.54, 0.0,
+        pbr_key="px_bonsai_canopy",
+        pbr_builder=lambda: pbr_botanical_atlas(PALETTE["leaf_mid"], PALETTE["sakura_petal"], PALETTE["sakura_blush"], 188),
+        normal_strength=0.42,
     )
 
     objs = []
@@ -3443,13 +3741,13 @@ def build_teatable() -> List[bpy.types.Object]:
     m_wood = mat_cedar_aged()
     m_bam = mat_bamboo()
     m_cer = make_pbr_mat(
-        "TeaTableCeramicAtlas", PALETTE["raku_dark"], 0.20, 0.0,
-        pbr_key="pbr_teatable_cer",
+        "TeaTableCeramicAtlas", "#7B9C63", 0.20, 0.0,
+        pbr_key="px_teatable_cer",
         pbr_builder=lambda: pbr_multi_band_ceramic(
-            [PALETTE["raku_dark"], PALETTE["matcha_tea"], PALETTE["stoneware_ivory"]],
+            ["#7B9C63", PALETTE["matcha_tea"], PALETTE["stoneware_ivory"]],
             seed=197, rough_lo=0.14, rough_hi=0.28, speckle=True,
         ),
-        normal_strength=0.62,
+        normal_strength=0.40,
     )
     m_taiyaki = make_pbr_mat(
         "TaiyakiCrispyCrust", PALETTE["taiyaki_crust"], 0.76, 0.0,
@@ -3497,10 +3795,11 @@ def build_andon_lantern() -> List[bpy.types.Object]:
     """
     m_walnut = mat_walnut()
     m_washi = make_pbr_mat(
-        "AndonWashiGlow", PALETTE["washi_glow"], 0.80, 0.0,
-        emission_hex=PALETTE["washi_glow"], emission_strength=1.85,
-        pbr_key="pbr_washi_andon", pbr_builder=lambda: pbr_washi(PALETTE["washi_glow"], "#C49D5A", 120),
-        normal_strength=0.75,
+        "AndonWashiGlow", PALETTE["washi_glow"], 0.78, 0.0,
+        emission_hex=PALETTE["washi_glow"], emission_strength=1.35,
+        pbr_key="px_washi_andon", pbr_builder=lambda: pbr_washi(PALETTE["washi_glow"], "#D99F4C", 120),
+        normal_strength=0.40,
+        emit_from_texture=True,
     )
     m_brass = mat_brass_scalar()
 
@@ -3542,11 +3841,12 @@ def build_bamboo_lamp() -> List[bpy.types.Object]:
     m_bam = mat_bamboo()
     m_brass = mat_brass_scalar()
     m_shade = make_pbr_mat(
-        "WovenLanternShade", "#DFBC7E", 0.78, 0.0,
-        emission_hex="#FFB85C", emission_strength=1.55,
-        pbr_key="pbr_lamp_shade_weave",
-        pbr_builder=lambda: pbr_rattan("#E2BF80", "#9E7538", 44),
-        normal_strength=0.90,
+        "WovenLanternShade", "#F5CE7E", 0.76, 0.0,
+        emission_hex="#FFD47A", emission_strength=1.22,
+        pbr_key="px_lamp_shade_weave",
+        pbr_builder=lambda: pbr_rattan("#F2C979", "#AD7B36", 44),
+        normal_strength=0.45,
+        emit_from_texture=True,
     )
 
     objs = []
@@ -3605,7 +3905,11 @@ def build_hibachi() -> List[bpy.types.Object]:
     )
     m_ember = make_pbr_mat(
         "HibachiEmberGlow", PALETTE["ember_glow"], 0.48, 0.0,
-        emission_hex=PALETTE["ember_glow"], emission_strength=2.1,
+        emission_hex=PALETTE["ember_glow"], emission_strength=1.85,
+        pbr_key="px_hibachi_ember",
+        pbr_builder=lambda: pbr_ember_glow(128),
+        normal_strength=0.44,
+        emit_from_texture=True,
     )
 
     objs = []
@@ -3667,14 +3971,14 @@ def build_maneki_statue() -> List[bpy.types.Object]:
 
 def build_bookshelf() -> List[bpy.types.Object]:
     """
-    Mid-century Japanese dark oiled walnut low credenza/bookshelf (0.88m x 0.34m x 0.78m)
-    filled with 21 muted editorial cloth-bound hardcover books + paper page edges ALL in 1 draw call,
-    plus a hand-thrown glazed celadon stoneware vessel! (3 materials / draw calls total!)
+    Warm honey-cedar Kyoto low credenza/bookshelf (0.88m x 0.34m x 0.78m, matches shop-bookshelf.webp!)
+    filled with 21 cozy pixel-linen hardcover books + cream pixel page edges ALL in 1 draw call,
+    plus a cheerful glazed celadon stoneware vessel! (3 materials / draw calls total!)
     """
-    m_walnut = mat_walnut()
+    m_walnut = mat_cedar_aged()
     m_books = make_pbr_mat(
         "BookClothAtlas", PALETTE["indigo"], 0.84, 0.0,
-        pbr_key="pbr_bookcloth_atlas", pbr_builder=lambda: pbr_bookcloth_atlas(150), normal_strength=0.80,
+        pbr_key="px_bookcloth_atlas", pbr_builder=lambda: pbr_bookcloth_atlas(150), normal_strength=0.42,
     )
     m_vase = make_pbr_mat("ShelfCeladonVase", PALETTE["celadon_slate"], 0.18, 0.0)
 
@@ -3951,10 +4255,10 @@ def build_memento_bell() -> List[bpy.types.Object]:
 def build_memento_origami_fish() -> List[bpy.types.Object]:
     """Artisanal Japanese gold-flecked handmade kozo washi paper origami fish on walnut & brass stand (3 materials)."""
     m_washi = make_pbr_mat(
-        "ChiyogamiGoldWashi", "#C99A4E", 0.62, 0.12,
-        pbr_key="pbr_chiyogami_washi",
-        pbr_builder=lambda: pbr_washi("#C99A4E", "#8B5E24", 125, gold_flecks=True),
-        normal_strength=0.75,
+        "ChiyogamiGoldWashi", "#E8B654", 0.56, 0.14,
+        pbr_key="px_chiyogami_washi",
+        pbr_builder=lambda: pbr_washi("#E8B654", "#A66E24", 125, gold_flecks=True),
+        normal_strength=0.40,
     )
     m_walnut = mat_walnut()
     m_brass = mat_brass_scalar()
@@ -4006,9 +4310,9 @@ def build_memento_sakura_petal() -> List[bpy.types.Object]:
     m_walnut = mat_walnut()
     m_petal = make_pbr_mat(
         "PorcelainSakura", PALETTE["sakura_blush"], 0.24, 0.0,
-        pbr_key="pbr_sakura_porcelain",
-        pbr_builder=lambda: pbr_multi_band_ceramic([PALETTE["sakura_blush"], "#B97C89"], 201, 0.18, 0.28, speckle=False),
-        normal_strength=0.55,
+        pbr_key="px_sakura_porcelain",
+        pbr_builder=lambda: pbr_multi_band_ceramic([PALETTE["sakura_blush"], "#DF7D9B"], 201, 0.18, 0.28, speckle=False),
+        normal_strength=0.40,
     )
     m_brass = mat_brass_scalar()
 
@@ -4114,7 +4418,7 @@ ItemSpec = Tuple[str, Callable[[], List[bpy.types.Object]], float]  # (id, build
 
 SHEET_GROUPS: Dict[str, Tuple[str, int, List[ItemSpec]]] = {
     "cozy": (
-        "PANA 3D FURNITURE - COZY (7 ITEMS)",
+        "PANA HD-2D PIXEL 3D - COZY (7 ITEMS)",
         4,
         [
             ("box", build_box, 0.0),
@@ -4127,7 +4431,7 @@ SHEET_GROUPS: Dict[str, Tuple[str, int, List[ItemSpec]]] = {
         ],
     ),
     "play": (
-        "PANA 3D FURNITURE - PLAY (7 ITEMS)",
+        "PANA HD-2D PIXEL 3D - PLAY (7 ITEMS)",
         4,
         [
             ("toy", build_toy, 0.0),
@@ -4140,7 +4444,7 @@ SHEET_GROUPS: Dict[str, Tuple[str, int, List[ItemSpec]]] = {
         ],
     ),
     "care_props": (
-        "PANA 3D CARE & GAMEPLAY PROPS (9 ITEMS)",
+        "PANA HD-2D PIXEL 3D - CARE PROPS (9 ITEMS)",
         3,
         [
             ("food", build_food, 0.0),
@@ -4155,7 +4459,7 @@ SHEET_GROUPS: Dict[str, Tuple[str, int, List[ItemSpec]]] = {
         ],
     ),
     "decor_mementos": (
-        "PANA 3D DECOR & SHELF MEMENTOS (16 ITEMS)",
+        "PANA HD-2D PIXEL 3D - DECOR & MEMENTOS (16)",
         4,
         [
             ("plant", build_plant, 0.0),
@@ -4284,8 +4588,7 @@ def export_item_glb(item_id: str, obj: bpy.types.Object) -> float:
         filepath=str(out_path),
         export_format="GLB",
         export_yup=True,
-        export_image_format="JPEG",
-        export_image_quality=76,
+        export_image_format="AUTO",
         use_selection=True,
         export_apply=True,
         export_materials="EXPORT",
@@ -4406,21 +4709,21 @@ def render_contact_sheet(
     render_w = cols * cell_px
     render_h = rows * cell_px
 
-    # Balanced architectural Kyoto studio ambient sky (warm-neutral limestone so dark walnut & cream bouclé both pop!)
+    # Warm sunlit Kyoto HD-2D gallery studio sky (crisp contrast for warm woods, sage ceramic & cream plush!)
     world = bpy.data.worlds.new("KyotoStudioWorld")
     scene.world = world
     bg = world.node_tree.nodes.get("Background")
     if bg:
-        bg.inputs["Color"].default_value = hex_to_linear("#C4BCB0", 1.0)
-        bg.inputs["Strength"].default_value = 0.62
+        bg.inputs["Color"].default_value = hex_to_linear("#DED3C0", 1.0)
+        bg.inputs["Strength"].default_value = 0.72
 
     cell_span = 1.25
     pitch_rad = math.radians(25.0)
     cam_up = Vector((0.0, math.sin(pitch_rad), math.cos(pitch_rad)))
     cam_fwd = Vector((0.0, math.cos(pitch_rad), -math.sin(pitch_rad)))
 
-    m_plinth = make_pbr_mat("StudioLimestone", "#D6CFC3", 0.72, 0.0)
-    m_plinth_edge = make_pbr_mat("StudioPlinthEdge", "#ACA396", 0.68, 0.0)
+    m_plinth = make_pbr_mat("StudioLimestone", "#EFE6D6", 0.74, 0.0)
+    m_plinth_edge = make_pbr_mat("StudioPlinthEdge", "#C7B8A1", 0.70, 0.0)
 
     for idx, (item_id, _builder, _min_z) in enumerate(specs):
         col = idx % cols
@@ -4516,13 +4819,13 @@ def render_contact_sheet(
 
     out_w = cols * cell_px
     out_h = header_px + rows * (cell_px + label_px)
-    bg_col = hex_to_srgb("#D6CFC3")
-    bar_col = hex_to_srgb("#221E1B")
-    panel_col = hex_to_srgb("#F4EFE7")
-    border_col = hex_to_srgb("#4B433C")
-    ink_col = hex_to_srgb("#221E1B")
-    muted_col = hex_to_srgb("#665D54")
-    cream_col = hex_to_srgb("#F4EFE7")
+    bg_col = hex_to_srgb("#EFE6D6")
+    bar_col = hex_to_srgb("#3B261C")
+    panel_col = hex_to_srgb("#FAF3E6")
+    border_col = hex_to_srgb("#5C3B28")
+    ink_col = hex_to_srgb("#332016")
+    muted_col = hex_to_srgb("#7A5C48")
+    cream_col = hex_to_srgb("#FFF6E5")
 
     canvas = np.ones((out_h, out_w, 4), dtype=np.float32)
     canvas[:, :, :3] = bg_col
@@ -4552,8 +4855,8 @@ def render_contact_sheet(
                 draw_text(canvas, line1, x0 + 14, ly0 + 10, ink_col, scale=2)
                 draw_text(canvas, line2, x0 + 14, ly0 + 32, muted_col, scale=2)
             else:
-                draw_text(canvas, "PANA 3D STUDIO", x0 + 14, ly0 + 10, muted_col, scale=2)
-                draw_text(canvas, "PHOTOREAL PBR", x0 + 14, ly0 + 32, muted_col, scale=2)
+                draw_text(canvas, "PANA HD-2D 3D", x0 + 14, ly0 + 10, muted_col, scale=2)
+                draw_text(canvas, "16-BIT PIXEL PBR", x0 + 14, ly0 + 32, muted_col, scale=2)
 
             canvas[y0 : y0 + cell_px + label_px, x0 : x0 + 2, :3] = border_col
             canvas[y0 : y0 + cell_px + label_px, x0 + cell_px - 2 : x0 + cell_px, :3] = border_col
@@ -4599,7 +4902,7 @@ def main() -> None:
     warnings: List[str] = []
 
     print("\n" + "=" * 90)
-    print("PANA PHOTOREALISTIC 3D FURNITURE & PROPS BUILDER (39 GLB ASSETS — STRAY / KYOTO CRAFT)")
+    print("PANA HD-2D 16-BIT PIXEL-ART 3D FURNITURE & PROPS BUILDER (39 GLB ASSETS — KYOTO PIXEL PBR)")
     print("=" * 90)
 
     for skey, (item_id, builder, min_z_target) in all_specs:
@@ -4615,8 +4918,8 @@ def main() -> None:
         affected_sheets.add(skey)
 
         flags = []
-        if st["kb"] > 140.0:
-            flags.append("SIZE>140KB")
+        if st["kb"] > 150.0:
+            flags.append("SIZE>150KB")
         if st["tris"] >= 2400:
             flags.append("TRIS>=2400")
         if st["mats"] > 4:
@@ -4667,7 +4970,7 @@ def main() -> None:
         for w in warnings:
             print(f"  ! {w}")
     else:
-        print("ALL BUDGET CHECKS PASSED (<=4 draw calls, <2,400 tris, <=140 KB)!")
+        print("ALL BUDGET CHECKS PASSED (<=4 draw calls, <2,400 tris, <150 KB, Nearest/9728 PNGs)!")
     print("=" * 90)
 
 

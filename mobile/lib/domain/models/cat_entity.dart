@@ -22,6 +22,8 @@ enum CatCoat {
 
   String get modelAsset => 'assets/models/cat_$id.glb';
 
+  String get hd2dSheetAsset => 'assets/sprites/hd2d_cat_$id.png';
+
   String spriteAsset(CatPose pose) {
     final suffix = switch (pose) {
       CatPose.sit => '',

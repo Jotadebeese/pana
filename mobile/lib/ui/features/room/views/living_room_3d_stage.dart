@@ -1,7 +1,9 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
+import 'package:flutter_scene/gpu.dart' as gpu;
 import 'package:flutter_scene/scene.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:vector_math/vector_math.dart' as vm;
@@ -66,69 +68,260 @@ class LivingRoomController {
   void resetCamera() => _state?._resetCamera();
 }
 
-/// Manages one 3D rigged cat node + smooth weight crossfading across all 14 glTF clips.
-class _CatRig3D {
-  _CatRig3D({
+const _kHd2dSpriteSampling = TextureSampling(
+  mipmaps: false,
+  minFilter: gpu.MinMagFilter.nearest,
+  magFilter: gpu.MinMagFilter.nearest,
+  mipFilter: gpu.MipFilter.nearest,
+  maxAnisotropy: 1,
+  addressMode: gpu.SamplerAddressMode.clampToEdge,
+);
+
+/// Builds a shared upright 3D HD-2D sprite quad facing `+Z` whose bottom paw row
+/// (`y = 122 / 128` inside each sprite cell) sits strictly flush on `Y = 0.000m`.
+MeshGeometry _buildHd2dCatQuadGeometry({double size = 0.88}) {
+  final hw = size * 0.5;
+  const footGutterFrac = 6.0 / 128.0; // matches FOOT_Y = 122 in build_cat_sheets.py
+  final yBot = -size * footGutterFrac;
+  final yTop = size + yBot;
+
+  // Gently tilted upward normal (+Y 0.34, +Z 0.94) so overhead pendant lamps &
+  // angled sunbeams illuminate the pixel-art cat warmly & evenly from every angle.
+  const nx = 0.0;
+  const ny = 0.34;
+  const nz = 0.9404;
+
+  return MeshGeometry.fromArrays(
+    positions: Float32List.fromList([
+      -hw, yBot, 0.0,
+      hw, yBot, 0.0,
+      hw, yTop, 0.0,
+      -hw, yTop, 0.0,
+    ]),
+    normals: Float32List.fromList([
+      nx, ny, nz,
+      nx, ny, nz,
+      nx, ny, nz,
+      nx, ny, nz,
+    ]),
+    // glTF convention: v = 0 at image top, v = 1 at image bottom
+    texCoords: Float32List.fromList([
+      0.0, 1.0,
+      1.0, 1.0,
+      1.0, 0.0,
+      0.0, 0.0,
+    ]),
+    indices: const [0, 1, 2, 0, 2, 3],
+  );
+}
+
+/// Manages one HD-2D 3D pixel-art cat standee inside the real 3D room:
+/// - Lit 3D PBR cutout quad (`AlphaMode.mask`, nearest-neighbor crisp pixels)
+///   that casts real-time animated cat-silhouette 3D shadows & receives 3D lighting!
+/// - 16-frame 4x4 sprite atlas animation (`Walk`, `Run`, `Sit`, `Blink`, `Sleep`,
+///   `Eat/Drink`, `Play`, `Stretch`, `Dig/Bury`, `Pee`, `Poop`).
+/// - Smooth cylindrical camera billboarding + Paper-Mario-style 3D card-flip turns
+///   + subtle breathing, gait bounce, and grounded soft contact shadow oval.
+class _CatSprite3D {
+  _CatSprite3D({
     required this.catId,
     required this.coat,
     required this.rootNode,
-    required this.modelNode,
-  }) {
-    for (final clipEnum in CatAnimClip.values) {
-      final anim = modelNode.findAnimationByName(clipEnum.clipName);
-      if (anim != null) {
-        final clip = modelNode.createAnimationClip(anim)
-          ..loop = true
-          ..weight = 0.0;
-        clips[clipEnum] = clip;
-      }
-    }
-    // Start cleanly in Idle (or first available clip)
-    final initial = clips[CatAnimClip.idle] ?? clips.values.firstOrNull;
-    if (initial != null) {
-      initial
-        ..weight = 1.0
-        ..play();
-    }
+    required this.spritePivot,
+    required this.shadowDisc,
+    required this.material,
+    required bool initialFacingRight,
+  })  : _desiredFacingRight = initialFacingRight,
+        _visualFacingRight = initialFacingRight {
+    _applyFrame(0, facingRight: _visualFacingRight);
   }
 
   final String catId;
   final CatCoat coat;
 
-  /// Outer parent node carrying position & yaw (Trap #5: never transform skinned mesh directly!).
+  /// Outer world-space anchor at `(wx, 0, wz)` carrying the grounded contact shadow.
   final Node rootNode;
-  final Node modelNode;
-  final Map<CatAnimClip, AnimationClip> clips = {};
 
-  CatAnimClip _active = CatAnimClip.idle;
+  /// Child pivot carrying `worldY`, cylindrical camera yaw, 3D card-flip & gait bounce.
+  final Node spritePivot;
 
-  void updateAnimation(CatAnimClip desired, double dt, {double speedScale = 1.0}) {
-    final targetClip = clips[desired] ?? clips[CatAnimClip.idle] ?? clips.values.firstOrNull;
-    if (targetClip == null) return;
+  /// Soft elliptical contact shadow disc anchored flush to the surface beneath paws.
+  final Node shadowDisc;
 
-    if (desired != _active && clips.containsKey(desired)) {
-      _active = desired;
-      if (!targetClip.playing) {
-        targetClip.play();
+  final PhysicallyBasedMaterial material;
+
+  double _animClock = 0.0;
+  double _blinkClock = 0.0;
+  int _lastFrameIdx = -1;
+  bool _lastUvFlip = false;
+
+  bool _desiredFacingRight;
+  bool _visualFacingRight;
+  double _flipProgress = 1.0; // 1.0 = settled, 0..1 = active 3D card-flip turn
+
+  void update({
+    required CatAnimClip clip,
+    required bool facingRight,
+    required double worldY,
+    required double cameraAzimuth,
+    required double dt,
+    required double speedScale,
+    required bool isBeingRubbed,
+    required bool isDragging,
+  }) {
+    _animClock += dt;
+    _blinkClock += dt;
+
+    // 1. Trigger silky 3D Paper-Mario card-flip when facing flips left <-> right!
+    if (facingRight != _desiredFacingRight) {
+      _desiredFacingRight = facingRight;
+      _flipProgress = 0.0;
+    }
+    var flipSpinRad = 0.0;
+    if (_flipProgress < 1.0) {
+      _flipProgress = (_flipProgress + dt * 5.8).clamp(0.0, 1.0);
+      if (_flipProgress < 0.5) {
+        flipSpinRad = (_flipProgress * 2.0) * (math.pi * 0.48);
+      } else {
+        _visualFacingRight = _desiredFacingRight;
+        flipSpinRad = -((1.0 - _flipProgress) * 2.0) * (math.pi * 0.48);
+      }
+    } else {
+      _visualFacingRight = _desiredFacingRight;
+    }
+
+    // 2. Select crisp pixel frame from our 4x4 (16-frame) HD-2D sprite atlas
+    final frameIdx = _resolveFrame(clip, speedScale: speedScale, isBeingRubbed: isBeingRubbed);
+    if (frameIdx != _lastFrameIdx || _visualFacingRight != _lastUvFlip) {
+      _applyFrame(frameIdx, facingRight: _visualFacingRight);
+    }
+
+    // 3. Layered organic 3D secondary motion (bounce, sway, gentle breathing)
+    var bounceY = 0.0;
+    var tiltZ = 0.0;
+    var scaleX = 1.0;
+    var scaleY = 1.0;
+
+    if (isBeingRubbed) {
+      final purr = math.sin(_animClock * 11.0);
+      scaleY = 1.0 + purr * 0.032;
+      scaleX = 1.0 - purr * 0.022;
+      tiltZ = math.sin(_animClock * 5.5) * 0.035;
+    } else {
+      switch (clip) {
+        case CatAnimClip.walk:
+          final phase = _animClock * 8.2 * speedScale.clamp(0.75, 1.5);
+          bounceY = math.sin(phase).abs() * 0.024;
+          tiltZ = math.cos(phase) * 0.032;
+        case CatAnimClip.run:
+          final phase = _animClock * 11.0 * speedScale.clamp(0.9, 1.8);
+          bounceY = math.sin(phase).abs() * 0.048;
+          tiltZ = (_visualFacingRight ? -0.05 : 0.05) + math.cos(phase) * 0.045;
+          scaleY = 1.0 + math.sin(phase) * 0.035;
+        case CatAnimClip.play:
+          final phase = _animClock * 9.5;
+          bounceY = math.sin(phase).abs() * 0.042;
+          scaleY = 1.0 + math.sin(phase) * 0.04;
+        case CatAnimClip.dig || CatAnimClip.bury:
+          final rake = math.sin(_animClock * 16.0);
+          bounceY = rake.abs() * 0.014;
+          tiltZ = (_visualFacingRight ? -0.04 : 0.04) + rake * 0.04;
+        case CatAnimClip.pee:
+          final calm = math.sin(_animClock * 2.4);
+          scaleY = 0.99 + calm * 0.015;
+        case CatAnimClip.poop:
+          final strain = math.sin(_animClock * 6.5);
+          scaleX = 1.0 + strain * 0.016;
+          scaleY = 1.0 - strain * 0.016;
+        case CatAnimClip.sleep:
+          final breath = math.sin(_animClock * 1.9);
+          scaleY = 1.0 + breath * 0.026;
+          scaleX = 1.0 - breath * 0.012;
+        case CatAnimClip.eat || CatAnimClip.drink:
+          final lap = math.sin(_animClock * 8.0);
+          tiltZ = (_visualFacingRight ? -0.025 : 0.025) + lap * 0.025;
+        case CatAnimClip.stretch || CatAnimClip.scratch:
+          final lean = math.sin(_animClock * 2.2) * 0.5 + 0.5;
+          scaleX = 1.0 + lean * 0.04;
+          scaleY = 1.0 - lean * 0.025;
+        case CatAnimClip.idle || CatAnimClip.sit:
+          final breath = math.sin(_animClock * 2.6);
+          scaleY = 1.0 + breath * 0.018;
       }
     }
 
-    targetClip.playbackTimeScale = speedScale.clamp(0.65, 2.2);
+    final liftY = isDragging ? 0.14 : (worldY + bounceY);
+    spritePivot.position = vm.Vector3(0.0, liftY, 0.0);
 
-    // Smooth 0.22s crossfade across animation clips!
-    const blendRate = 5.2;
-    for (final entry in clips.entries) {
-      final clip = entry.value;
-      if (identical(clip, targetClip)) {
-        clip.weight = (clip.weight + dt * blendRate).clamp(0.0, 1.0);
-        if (!clip.playing) clip.play();
-      } else if (clip.weight > 0.0) {
-        final nextW = (clip.weight - dt * blendRate).clamp(0.0, 1.0);
-        clip.weight = nextW;
-        if (nextW <= 0.001) {
-          clip.pause();
-        }
-      }
+    // Cylindrical billboard facing the orbiting 3D camera + smooth 3D card-flip + lively tilt!
+    final qYaw = vm.Quaternion.axisAngle(vm.Vector3(0, 1, 0), cameraAzimuth + flipSpinRad);
+    final qTilt = vm.Quaternion.axisAngle(vm.Vector3(0, 0, 1), tiltZ);
+    spritePivot.rotation = qYaw * qTilt;
+    spritePivot.scale = vm.Vector3(scaleX, scaleY, 1.0);
+
+    // Soft grounded contact shadow oval beneath paws (shrinks subtly during jumps!)
+    final heightAboveGround = isDragging ? 0.14 : (worldY > 0.12 ? 0.0 : worldY + bounceY);
+    final shadowScale = (1.0 - heightAboveGround * 0.7).clamp(0.45, 1.0);
+    final isSleeping = clip == CatAnimClip.sleep;
+    shadowDisc.position = vm.Vector3(0.0, worldY > 0.5 ? worldY + 0.006 : 0.005, 0.0);
+    shadowDisc.scale = vm.Vector3(
+      (isSleeping ? 1.15 : 1.0) * shadowScale,
+      1.0,
+      0.58 * shadowScale,
+    );
+  }
+
+  int _resolveFrame(CatAnimClip clip, {required double speedScale, required bool isBeingRubbed}) {
+    if (isBeingRubbed) return 1; // blissful slow-blink purr!
+    switch (clip) {
+      case CatAnimClip.walk:
+        const walkLoop = [4, 5, 6, 5]; // 4-beat fluid stride!
+        final idx = ((_animClock * 8.2 * speedScale.clamp(0.75, 1.5)).floor()) % walkLoop.length;
+        return walkLoop[idx];
+      case CatAnimClip.run:
+        const runLoop = [7, 5, 7, 6];
+        final idx = ((_animClock * 10.5 * speedScale.clamp(0.9, 1.8)).floor()) % runLoop.length;
+        return runLoop[idx];
+      case CatAnimClip.sleep:
+        return ((_animClock * 1.35).floor().isEven) ? 2 : 15;
+      case CatAnimClip.eat || CatAnimClip.drink:
+        return ((_animClock * 4.8).floor().isEven) ? 3 : 14;
+      case CatAnimClip.play:
+        return ((_animClock * 5.2).floor().isEven) ? 8 : 7;
+      case CatAnimClip.stretch || CatAnimClip.scratch:
+        return 9;
+      case CatAnimClip.dig || CatAnimClip.bury:
+        return ((_animClock * 7.2).floor().isEven) ? 10 : 13;
+      case CatAnimClip.pee:
+        return 11;
+      case CatAnimClip.poop:
+        return 12;
+      case CatAnimClip.idle || CatAnimClip.sit:
+        // Natural slow-blink every ~3.4 seconds
+        final cycle = _blinkClock % 3.4;
+        return cycle > 3.05 ? 1 : 0;
+    }
+  }
+
+  void _applyFrame(int frameIdx, {required bool facingRight}) {
+    _lastFrameIdx = frameIdx;
+    _lastUvFlip = facingRight;
+    final col = frameIdx % 4;
+    final row = frameIdx ~/ 4;
+    const cell = 0.25;
+    const inset = 0.002; // keeps strictly inside the 6px gutter (zero bleed!)
+    const span = cell - inset * 2.0;
+    final vOff = row * cell + inset;
+    if (facingRight) {
+      material.baseColorTextureTransform = TextureTransform(
+        offset: vm.Vector2(col * cell + inset, vOff),
+        scale: vm.Vector2(span, span),
+      );
+    } else {
+      material.baseColorTextureTransform = TextureTransform(
+        offset: vm.Vector2((col + 1) * cell - inset, vOff),
+        scale: vm.Vector2(-span, span),
+      );
     }
   }
 }
@@ -235,21 +428,21 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
   final ValueNotifier<int> _overlayRepaint = ValueNotifier<int>(0);
   final math.Random _rng = math.Random();
 
-  // Intimate full-bleed Stray-style 3/4 interior camera (zero floating box void!)
+  // Intimate full-bleed HD-2D 3/4 interior camera (frames shoji garden + tatami + noren!)
   final Node _cameraNode = Node(name: 'HouseCamera');
   late final CameraComponent _cameraComp;
   RoomCameraMode _cameraMode = RoomCameraMode.diorama;
-  double _camAzimuth = 0.05;
-  double _camAzimuthGoal = 0.05;
+  double _camAzimuth = 0.10;
+  double _camAzimuthGoal = 0.10;
   double _camPolar = 0.27;
   double _camPolarGoal = 0.27;
-  double _camDistance = 4.46;
-  double _camDistanceGoal = 4.46;
+  double _camDistance = 4.68;
+  double _camDistanceGoal = 4.68;
   double _camFovDeg = 72.0;
   double _camFovDegGoal = 72.0;
-  vm.Vector3 _camTarget = vm.Vector3(0.0, 0.70, -0.35);
-  vm.Vector3 _camTargetGoal = vm.Vector3(0.0, 0.70, -0.35);
-  double _pinchStartDistance = 4.46;
+  vm.Vector3 _camTarget = vm.Vector3(0.0, 0.72, -0.35);
+  vm.Vector3 _camTargetGoal = vm.Vector3(0.0, 0.72, -0.35);
+  double _pinchStartDistance = 4.68;
   Offset? _lastScaleFocal;
 
   bool _sceneReady = false;
@@ -273,8 +466,12 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
   int _roomLoadToken = 0;
   final Map<RoomItemId, Node> _itemNodes = {};
   final Set<RoomItemId> _loadingItems = {};
-  final Map<String, _CatRig3D> _catRigs = {};
+  final Map<String, _CatSprite3D> _catRigs = {};
   final Set<String> _loadingCats = {};
+  final Map<CatCoat, Texture2D> _catSheetCache = {};
+  MeshGeometry? _catQuadGeo;
+  Geometry? _catShadowGeo;
+  UnlitMaterial? _catShadowMat;
   final Map<String, Node> _wasteNodes = {};
   final Map<int, Node> _treatNodes = {};
   final Map<String, Node> _mementoNodes = {};
@@ -380,6 +577,9 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
         _placementRingNode?.visible = false;
         _applyPlayCameraGoal();
       }
+      if (_sceneReady) {
+        _applyLightingAndAtmosphere();
+      }
     }
 
     if (_sceneReady) {
@@ -402,10 +602,45 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
   }
 
   Future<Node> _loadGlb(String assetPath) async {
+    Node node;
     try {
-      return await loadScene(assetPath);
+      node = await loadScene(assetPath);
     } catch (_) {
-      return Node.fromGlbAsset(assetPath);
+      node = await Node.fromGlbAsset(assetPath);
+    }
+    _applyHd2dPixelFiltering(node);
+    return node;
+  }
+
+  /// Applies crisp HD-2D nearest-neighbor magnification (`MinMagFilter.nearest`)
+  /// with smooth mipmapped minification to every 3D room & prop albedo texture so
+  /// close-up pixel texels stay razor-sharp with zero distant plank shimmer!
+  void _applyHd2dPixelFiltering(Node root) {
+    final mesh = root.mesh;
+    if (mesh != null) {
+      for (final p in mesh.primitives) {
+        final mat = p.material;
+        if (mat is PhysicallyBasedMaterial && mat.baseColorTexture != null) {
+          final tex = mat.baseColorTexture!.sampledTexture;
+          if (tex != null) {
+            final mipped = tex.mipLevelCount > 1;
+            mat.baseColorTexture = GpuTextureSource(
+              tex,
+              sampler: gpu.SamplerOptions(
+                minFilter: gpu.MinMagFilter.linear,
+                magFilter: gpu.MinMagFilter.nearest,
+                mipFilter: mipped ? gpu.MipFilter.linear : gpu.MipFilter.nearest,
+                widthAddressMode: gpu.SamplerAddressMode.repeat,
+                heightAddressMode: gpu.SamplerAddressMode.repeat,
+                maxAnisotropy: 1,
+              ),
+            );
+          }
+        }
+      }
+    }
+    for (final c in root.children) {
+      _applyHd2dPixelFiltering(c);
     }
   }
 
@@ -517,25 +752,25 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
     final shadowRes = kIsWeb ? 512 : 1024;
 
     if (night) {
-      // Moody Stray-inspired Tokyo twilight / moonlit apartment contrast
+      // Warm cozy Ghibli-Kyoto HD-2D lighting + subtle Octopath-style Tilt-Shift DoF!
       scene.skybox = Skybox(
         GradientSkySource(
-          zenithColor: const Color(0xFF0A101E).toLinearRgb(),
-          horizonColor: const Color(0xFF162238).toLinearRgb(),
-          groundColor: const Color(0xFF0C1018).toLinearRgb(),
+          zenithColor: const Color(0xFF141E38).toLinearRgb(),
+          horizonColor: const Color(0xFF283A5E).toLinearRgb(),
+          groundColor: const Color(0xFF121824).toLinearRgb(),
           sunDirection: vm.Vector3(-0.32, 0.65, -0.58),
-          sunColor: vm.Vector3(1.1, 1.3, 1.75),
+          sunColor: vm.Vector3(1.2, 1.38, 1.85),
         ),
       );
       scene.hemisphereLight = HemisphereLight(
-        skyColor: const Color(0xFF283E63).toLinearRgb(),
-        groundColor: const Color(0xFF5A3B22).toLinearRgb(),
-        intensity: 0.44,
+        skyColor: const Color(0xFF3E5B8E).toLinearRgb(),
+        groundColor: const Color(0xFF7D5432).toLinearRgb(),
+        intensity: 0.54,
       );
       scene.directionalLight = DirectionalLight(
         direction: vm.Vector3(0.42, -0.78, -0.45),
-        color: const Color(0xFF9EBCFF).toLinearRgb(),
-        intensity: 1.65,
+        color: const Color(0xFFA8C6FF).toLinearRgb(),
+        intensity: 1.75,
         castsShadow: true,
         shadowCascadeCount: 1,
         shadowMaxDistance: 10.5,
@@ -543,49 +778,55 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
         shadowDepthBias: 0.004,
         shadowNormalBias: 0.014,
         shadowSoftness: 0.08,
-        shadowAmbientStrength: 0.18,
+        shadowAmbientStrength: 0.22,
       );
-      scene.environmentIntensity = 0.42;
+      scene.environmentIntensity = 0.44;
       scene.environmentSettings = EnvironmentSettings(
         toneMapping: ToneMappingMode.aces,
-        exposure: 0.96,
+        exposure: 0.94,
         colorGradingEnabled: true,
         temperature: -0.06,
-        saturation: 1.04,
+        saturation: 1.12,
         contrast: 1.10,
         ambientOcclusionEnabled: true,
         ambientOcclusionMethod: AmbientOcclusionMethod.obscurance,
         ambientOcclusionHalfResolution: true,
-        ambientOcclusionIntensity: 1.05,
-        ambientOcclusionRadius: 0.30,
+        ambientOcclusionIntensity: 0.92,
+        ambientOcclusionRadius: 0.28,
         ambientOcclusionMultiBounce: 0.35,
         bloomEnabled: true,
-        bloomThreshold: 0.85,
-        bloomIntensity: 0.28,
+        bloomThreshold: 0.92,
+        bloomIntensity: 0.26,
         bloomScatter: 0.68,
+        depthOfFieldEnabled: !widget.decorateMode,
+        depthOfFieldQuality: DepthOfFieldQuality.low,
+        depthOfFieldFocusDistance: _camDistance,
+        depthOfFieldFStop: 4.5,
+        depthOfFieldMaxBackgroundBlur: 6.0,
+        depthOfFieldMaxForegroundBlur: 4.5,
         vignetteEnabled: true,
-        vignetteIntensity: 0.32,
+        vignetteIntensity: 0.28,
       );
     } else if (sunset) {
-      // Dramatic Stray golden-hour amber sunlight slashing across dark cedar & tatami
+      // Dreamy Ghibli golden-hour amber sunset with crisp pixel shadows & warm bloom
       scene.skybox = Skybox(
         GradientSkySource(
-          zenithColor: const Color(0xFF2B283A).toLinearRgb(),
-          horizonColor: const Color(0xFFB56E4B).toLinearRgb(),
-          groundColor: const Color(0xFF241B17).toLinearRgb(),
+          zenithColor: const Color(0xFF4A3D64).toLinearRgb(),
+          horizonColor: const Color(0xFFD88458).toLinearRgb(),
+          groundColor: const Color(0xFF3A251D).toLinearRgb(),
           sunDirection: vm.Vector3(-0.78, 0.28, -0.42),
-          sunColor: vm.Vector3(3.2, 1.85, 0.95),
+          sunColor: vm.Vector3(3.0, 1.80, 1.00),
         ),
       );
       scene.hemisphereLight = HemisphereLight(
-        skyColor: const Color(0xFF9482A6).toLinearRgb(),
-        groundColor: const Color(0xFFA86538).toLinearRgb(),
-        intensity: 0.40,
+        skyColor: const Color(0xFFAD8CB4).toLinearRgb(),
+        groundColor: const Color(0xFFB56E3B).toLinearRgb(),
+        intensity: 0.44,
       );
       scene.directionalLight = DirectionalLight(
         direction: vm.Vector3(0.72, -0.50, 0.34),
-        color: const Color(0xFFFFB272).toLinearRgb(),
-        intensity: 2.65,
+        color: const Color(0xFFFFB26E).toLinearRgb(),
+        intensity: 2.35,
         castsShadow: true,
         shadowCascadeCount: 1,
         shadowMaxDistance: 10.5,
@@ -594,47 +835,53 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
         shadowNormalBias: 0.014,
         shadowSoftness: 0.06,
       );
-      scene.environmentIntensity = 0.52;
+      scene.environmentIntensity = 0.50;
       scene.environmentSettings = EnvironmentSettings(
         toneMapping: ToneMappingMode.aces,
         exposure: 0.92,
         colorGradingEnabled: true,
-        temperature: 0.10,
-        saturation: 1.10,
-        contrast: 1.10,
+        temperature: 0.11,
+        saturation: 1.16,
+        contrast: 1.09,
         ambientOcclusionEnabled: true,
         ambientOcclusionMethod: AmbientOcclusionMethod.obscurance,
         ambientOcclusionHalfResolution: true,
-        ambientOcclusionIntensity: 1.0,
+        ambientOcclusionIntensity: 0.90,
         ambientOcclusionRadius: 0.28,
         ambientOcclusionMultiBounce: 0.35,
         bloomEnabled: true,
-        bloomThreshold: 0.90,
-        bloomIntensity: 0.24,
-        bloomScatter: 0.66,
+        bloomThreshold: 1.02,
+        bloomIntensity: 0.22,
+        bloomScatter: 0.65,
+        depthOfFieldEnabled: !widget.decorateMode,
+        depthOfFieldQuality: DepthOfFieldQuality.low,
+        depthOfFieldFocusDistance: _camDistance,
+        depthOfFieldFStop: 4.5,
+        depthOfFieldMaxBackgroundBlur: 6.0,
+        depthOfFieldMaxForegroundBlur: 4.5,
         vignetteEnabled: true,
-        vignetteIntensity: 0.24,
+        vignetteIntensity: 0.22,
       );
     } else {
-      // Cinematic late-morning Kyoto apartment: rich Stray chiaroscuro + warm wood bounce
+      // Rich sunlit Studio-Ghibli Kyoto HD-2D morning: deep cozy contrast, crisp non-washed colors!
       scene.skybox = Skybox(
         GradientSkySource(
-          zenithColor: const Color(0xFF3E556B).toLinearRgb(),
-          horizonColor: const Color(0xFFBAC8CE).toLinearRgb(),
-          groundColor: const Color(0xFF26201B).toLinearRgb(),
+          zenithColor: const Color(0xFF6B9BB8).toLinearRgb(),
+          horizonColor: const Color(0xFFEAD9B7).toLinearRgb(),
+          groundColor: const Color(0xFF4D3828).toLinearRgb(),
           sunDirection: vm.Vector3(-0.62, 0.56, 0.32),
-          sunColor: vm.Vector3(2.9, 2.55, 2.05),
+          sunColor: vm.Vector3(2.8, 2.55, 2.05),
         ),
       );
       scene.hemisphereLight = HemisphereLight(
-        skyColor: const Color(0xFFC2D6E6).toLinearRgb(),
-        groundColor: const Color(0xFF9C7654).toLinearRgb(),
-        intensity: 0.42,
+        skyColor: const Color(0xFFC2DDF0).toLinearRgb(),
+        groundColor: const Color(0xFFB38050).toLinearRgb(),
+        intensity: 0.46,
       );
       scene.directionalLight = DirectionalLight(
         direction: vm.Vector3(0.62, -0.72, -0.26),
-        color: const Color(0xFFFFE6C2).toLinearRgb(),
-        intensity: 2.55,
+        color: const Color(0xFFFFEBC8).toLinearRgb(),
+        intensity: 2.25,
         castsShadow: true,
         shadowCascadeCount: 1,
         shadowMaxDistance: 10.5,
@@ -643,26 +890,32 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
         shadowNormalBias: 0.014,
         shadowSoftness: 0.06,
       );
-      scene.environmentIntensity = 0.52;
+      scene.environmentIntensity = 0.50;
       scene.environmentSettings = EnvironmentSettings(
         toneMapping: ToneMappingMode.aces,
-        exposure: 0.90,
+        exposure: 0.92,
         colorGradingEnabled: true,
         temperature: 0.05,
-        saturation: 1.10,
-        contrast: 1.10,
+        saturation: 1.16,
+        contrast: 1.09,
         ambientOcclusionEnabled: true,
         ambientOcclusionMethod: AmbientOcclusionMethod.obscurance,
         ambientOcclusionHalfResolution: true,
-        ambientOcclusionIntensity: 1.0,
+        ambientOcclusionIntensity: 0.90,
         ambientOcclusionRadius: 0.28,
         ambientOcclusionMultiBounce: 0.35,
         bloomEnabled: true,
-        bloomThreshold: 0.94,
-        bloomIntensity: 0.20,
+        bloomThreshold: 1.05,
+        bloomIntensity: 0.18,
         bloomScatter: 0.62,
+        depthOfFieldEnabled: !widget.decorateMode,
+        depthOfFieldQuality: DepthOfFieldQuality.low,
+        depthOfFieldFocusDistance: _camDistance,
+        depthOfFieldFStop: 4.5,
+        depthOfFieldMaxBackgroundBlur: 6.0,
+        depthOfFieldMaxForegroundBlur: 4.5,
         vignetteEnabled: true,
-        vignetteIntensity: 0.24,
+        vignetteIntensity: 0.20,
       );
     }
   }
@@ -825,6 +1078,18 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
     }
   }
 
+  Future<Texture2D> _loadCatSpriteSheet(CatCoat coat) async {
+    final cached = _catSheetCache[coat];
+    if (cached != null) return cached;
+    final tex = await Texture2D.fromAsset(
+      coat.hd2dSheetAsset,
+      content: TextureContent.color,
+      sampling: _kHd2dSpriteSampling,
+    );
+    _catSheetCache[coat] = tex;
+    return tex;
+  }
+
   Future<void> _syncCatNodes() async {
     final cats = _roomCats;
     final desiredIds = {for (final c in cats) c.id};
@@ -838,25 +1103,56 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
       }
     }
 
+    _catQuadGeo ??= _buildHd2dCatQuadGeometry(size: 0.90);
+    _catShadowGeo ??= DiscGeometry(radius: 0.25, segments: 24);
+    _catShadowMat ??= UnlitMaterial()
+      ..setBaseColor(const Color(0x522B1A12).toRgba())
+      ..alphaMode = AlphaMode.blend
+      ..depthLayer = 1;
+
     final futures = <Future<void>>[];
     for (final entity in cats) {
       if (_catRigs.containsKey(entity.id) || _loadingCats.contains(entity.id)) continue;
       _loadingCats.add(entity.id);
       futures.add(() async {
         try {
-          // Load fresh skinned cat instance (avoid cloning external-skeleton traps)
-          final modelNode = await _loadGlb(entity.coat.modelAsset);
+          final sheetTex = await _loadCatSpriteSheet(entity.coat);
           if (!mounted) return;
           if (!_roomCats.any((c) => c.id == entity.id)) return;
+
+          final mat = PhysicallyBasedMaterial(baseColorTexture: sheetTex)
+            ..alphaMode = AlphaMode.mask
+            ..alphaCutoff = 0.5
+            ..doubleSided = true
+            ..roughnessFactor = 0.96
+            ..metallicFactor = 0.0;
+
+          final spritePivot = Node(
+            name: 'CatSprite_${entity.id}',
+            mesh: Mesh(_catQuadGeo!, mat),
+          )..shadowCastingMode = ShadowCastingMode.doubleSided;
+
+          final shadowDisc = Node(
+            name: 'CatShadow_${entity.id}',
+            mesh: Mesh(_catShadowGeo!, _catShadowMat!),
+          )
+            ..raycastable = false
+            ..shadowCastingMode = ShadowCastingMode.off;
+
           final rootNode = Node(name: 'CatRoot_${entity.id}')
-            ..scale = vm.Vector3.all(1.12)
-            ..add(modelNode);
+            ..add(shadowDisc)
+            ..add(spritePivot);
+
+          final simCat = _simCats.where((c) => c.id == entity.id).firstOrNull;
           _catsContainer.add(rootNode);
-          _catRigs[entity.id] = _CatRig3D(
+          _catRigs[entity.id] = _CatSprite3D(
             catId: entity.id,
             coat: entity.coat,
             rootNode: rootNode,
-            modelNode: modelNode,
+            spritePivot: spritePivot,
+            shadowDisc: shadowDisc,
+            material: mat,
+            initialFacingRight: simCat?.facingRight ?? true,
           );
         } catch (_) {
           // Skip cleanly if missing
@@ -1050,12 +1346,12 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
 
   void _applyPlayCameraGoal() {
     if (_cameraMode == RoomCameraMode.followCat) {
-      _camDistanceGoal = 1.52;
-      _camPolarGoal = 0.20;
-      _camFovDegGoal = 48.0;
+      _camDistanceGoal = 1.95;
+      _camPolarGoal = 0.24;
+      _camFovDegGoal = 50.0;
     } else {
-      _camTargetGoal = vm.Vector3(0.0, 0.70, -0.35);
-      _camDistanceGoal = 4.46;
+      _camTargetGoal = vm.Vector3(0.0, 0.72, -0.35);
+      _camDistanceGoal = 4.68;
       _camPolarGoal = 0.27;
       _camAzimuthGoal = _camAzimuthGoal.clamp(-0.36, 0.36);
       _camFovDegGoal = _portraitAwareWideFov();
@@ -1085,7 +1381,7 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
 
   void _resetCamera() {
     _cameraMode = RoomCameraMode.diorama;
-    _camAzimuthGoal = 0.05;
+    _camAzimuthGoal = 0.10;
     _applyPlayCameraGoal();
   }
 
@@ -1218,15 +1514,14 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
       }
     }
 
-    // 3. Update every 3D cat's world transform + smooth skeletal animation clip!
+    // 3. Update every HD-2D 3D pixel cat's world position, camera billboarding,
+    // 3D card-flip turn, 16-frame sprite animation & dynamic shadow casting!
     for (final simCat in _simCats) {
       final rig = _catRigs[simCat.id];
       if (rig == null) continue;
       final (wx, wz) = _floor.toWorldXZ(simCat.x, simCat.y);
       final isDragging = widget.decorateMode && _dragTarget?.catId == simCat.id;
-      final lift = isDragging ? 0.14 : simCat.worldY;
-      rig.rootNode.position = vm.Vector3(wx, lift, wz);
-      rig.rootNode.rotation = vm.Quaternion.axisAngle(vm.Vector3(0, 1, 0), simCat.yawRad);
+      rig.rootNode.position = vm.Vector3(wx, 0.0, wz);
 
       final desiredClip = simCat.resolveAnimClip(isBeingRubbed: _rubbedCatId == simCat.id);
       final speedScale = switch (desiredClip) {
@@ -1234,7 +1529,16 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
         CatAnimClip.run => (simCat.actualSpeedMps / 1.15).clamp(0.95, 1.85),
         _ => 1.0,
       };
-      rig.updateAnimation(desiredClip, safeDt, speedScale: speedScale);
+      rig.update(
+        clip: desiredClip,
+        facingRight: simCat.facingRight,
+        worldY: simCat.worldY,
+        cameraAzimuth: _camAzimuth,
+        dt: safeDt,
+        speedScale: speedScale,
+        isBeingRubbed: _rubbedCatId == simCat.id,
+        isDragging: isDragging,
+      );
     }
 
     // 4. Update ONLY dynamic 3D items (rolling toy, wiggling items, dragged item)
@@ -1306,6 +1610,9 @@ class _LivingRoom3DStageState extends State<LivingRoom3DStage> {
     _camFovDeg += (_camFovDegGoal - _camFovDeg) * lerpT;
     _camTarget = _camTarget + (_camTargetGoal - _camTarget) * lerpT;
     _writeCameraTransform();
+    if (_scene != null && !widget.decorateMode) {
+      _scene!.depthOfField.focusDistance = _camDistance;
+    }
 
     // 7. Update floating projected UI particles
     _particles.removeWhere((p) {

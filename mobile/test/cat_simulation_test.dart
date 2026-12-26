@@ -14,8 +14,8 @@ void main() {
   group('Asset integrity & multi-room domain models', () {
     test('every coat, 9:16 room, 31 items, 5 mementos, 11 guide sprites, anatomy plates & 12 WAVs exist on disk', () {
       for (final coat in CatCoat.values) {
-        expect(File(coat.modelAsset).existsSync(), isTrue,
-            reason: 'Missing 3D cat model: ${coat.modelAsset}');
+        expect(File(coat.hd2dSheetAsset).existsSync(), isTrue,
+            reason: 'Missing HD-2D cat sprite sheet: ${coat.hd2dSheetAsset}');
         final paths = coat.allSpriteAssets;
         expect(paths.length, 7);
         for (final p in paths) {

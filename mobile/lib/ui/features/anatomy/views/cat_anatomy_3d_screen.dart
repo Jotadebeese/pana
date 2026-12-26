@@ -501,7 +501,11 @@ class _CatAnatomy3DScreenState extends State<CatAnatomy3DScreen> {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Text('❤️', style: TextStyle(fontSize: 12)),
+                              const Icon(
+                                Icons.favorite_rounded,
+                                size: 13,
+                                color: Color(0xFFFF6B73),
+                              ),
                               const SizedBox(width: 4),
                               Text(
                                 '${widget.liveHeartRateBpm} BPM',
@@ -511,7 +515,11 @@ class _CatAnatomy3DScreenState extends State<CatAnatomy3DScreen> {
                                 ),
                               ),
                               const SizedBox(width: 8),
-                              const Text('💧', style: TextStyle(fontSize: 12)),
+                              const Icon(
+                                Icons.water_drop_rounded,
+                                size: 13,
+                                color: Color(0xFF7EC8F2),
+                              ),
                               const SizedBox(width: 3),
                               Text(
                                 '${widget.cat.bladderFill}%',
