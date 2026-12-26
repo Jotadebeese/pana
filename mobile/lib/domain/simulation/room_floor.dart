@@ -1,12 +1,12 @@
 import '../models/room_item.dart';
 
-/// Perspective floor geometry for a room theme.
-/// Clamps walking cats, rolling toys, and dragged items strictly onto the
-/// walkable tatami trapezoid so nothing ever floats onto walls or windows.
+/// Perspective floor geometry for a room in the house.
+/// Clamps walking cats, rolling toys, dropped treats, and dragged furniture
+/// strictly onto the walkable floor trapezoid so nothing ever floats onto walls.
 class RoomFloor {
   const RoomFloor(this.spec);
 
-  final RoomThemeSpec spec;
+  final HouseRoomSpec spec;
 
   double _depthT(double y) {
     final span = spec.floorBottomY - spec.floorTopY;
@@ -30,9 +30,9 @@ class RoomFloor {
     return RoomPos(clampedX, clampedY);
   }
 
-  /// Perspective depth scale (smaller near the back shoji wall, larger up front).
+  /// Perspective depth scale (smaller near the back wall, larger up front).
   double depthScaleForY(double y) {
     final t = _depthT(y);
-    return 0.75 + t * 0.35;
+    return 0.76 + t * 0.34;
   }
 }

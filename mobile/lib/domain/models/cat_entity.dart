@@ -59,12 +59,13 @@ enum CatSex {
 }
 
 enum CatAgeStage {
-  kitten('kitten'),
-  adult('adult'),
-  senior('senior');
+  kitten('kitten', 'Kitten (<1 yr)'),
+  adult('adult', 'Adult (1–7 yrs)'),
+  senior('senior', 'Senior (8+ yrs)');
 
-  const CatAgeStage(this.id);
+  const CatAgeStage(this.id, this.label);
   final String id;
+  final String label;
 
   static CatAgeStage fromId(String? value) {
     return switch (value) {
@@ -79,6 +80,7 @@ class MementoMeta {
   const MementoMeta({
     required this.id,
     required this.emoji,
+    required this.spriteAsset,
     required this.label,
     required this.xpRequired,
     required this.level,
@@ -87,6 +89,7 @@ class MementoMeta {
 
   final String id;
   final String emoji;
+  final String spriteAsset;
   final String label;
   final int xpRequired;
   final int level;
@@ -97,42 +100,47 @@ const List<MementoMeta> kMementos = [
   MementoMeta(
     id: 'bell',
     emoji: '🔔',
+    spriteAsset: 'assets/sprites/memento-bell.webp',
     label: 'Warm Collar Bell',
-    xpRequired: 30,
+    xpRequired: 25,
     level: 2,
-    note: 'A tiny brass bell that chimes softly.',
+    note: 'A tiny brass bell displayed on your living room shelf.',
   ),
   MementoMeta(
     id: 'origami_fish',
     emoji: '🐟',
+    spriteAsset: 'assets/sprites/memento-origami.webp',
     label: 'Origami Taiyaki',
-    xpRequired: 80,
+    xpRequired: 70,
     level: 3,
-    note: 'Folded from warm washi paper.',
+    note: 'Folded from warm golden washi paper.',
   ),
   MementoMeta(
     id: 'sakura_petal',
     emoji: '🌸',
-    label: 'Pressed Sakura Petal',
-    xpRequired: 160,
+    spriteAsset: 'assets/sprites/memento-sakura.webp',
+    label: 'Pressed Sakura',
+    xpRequired: 140,
     level: 4,
-    note: 'Picked from the sunlit engawa.',
+    note: 'Picked from the sunlit Kyoto engawa.',
   ),
   MementoMeta(
     id: 'matcha_whisk',
     emoji: '🍵',
+    spriteAsset: 'assets/sprites/memento-matcha.webp',
     label: 'Mini Matcha Whisk',
-    xpRequired: 260,
+    xpRequired: 230,
     level: 5,
     note: 'Smells faintly of Kyoto green tea.',
   ),
   MementoMeta(
     id: 'golden_maneki',
     emoji: '🏮',
+    spriteAsset: 'assets/sprites/memento-maneki.webp',
     label: 'Golden Lucky Charm',
-    xpRequired: 400,
+    xpRequired: 360,
     level: 6,
-    note: 'Your cat’s highest mark of trust!',
+    note: 'Your pet’s highest mark of trust!',
   ),
 ];
 

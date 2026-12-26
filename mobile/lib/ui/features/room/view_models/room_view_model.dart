@@ -4,6 +4,7 @@ import '../../../../data/repositories/household_repository.dart';
 import '../../../../domain/models/cat_entity.dart';
 import '../../../../domain/models/household_state.dart';
 import '../../../../domain/models/room_item.dart';
+import '../../../core/audio/pana_audio.dart';
 
 class CareTaskResult {
   const CareTaskResult({
@@ -19,7 +20,8 @@ class CareTaskResult {
   final MementoMeta? unlockedMemento;
 }
 
-/// ViewModel managing persistent household state, care rewards, decor purchases, and multi-cat CRUD.
+/// ViewModel managing persistent multi-room house state, care rewards, decor purchases,
+/// audio settings, and multi-pet CRUD.
 class RoomViewModel extends ChangeNotifier {
   RoomViewModel({required this.repository});
 
@@ -34,10 +36,11 @@ class RoomViewModel extends ChangeNotifier {
   String? _mementoToast;
   String? get mementoToast => _mementoToast;
 
-  int _laserPounceCount = 0;
+  int _playPounceCount = 0;
 
   Future<void> init() async {
     _state = await repository.load();
+    PanaAudio.instance.setMuted(_state.soundMuted);
     _loaded = true;
     notifyListeners();
   }
@@ -54,19 +57,52 @@ class RoomViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  void toggleMute() {
+    final nextMuted = !_state.soundMuted;
+    PanaAudio.instance.setMuted(nextMuted);
+    _commit(_state.copyWith(soundMuted: nextMuted));
+    if (!nextMuted) {
+      PanaAudio.instance.play(PanaSfx.tap);
+    }
+  }
+
+  void setTimeMode(TimeOfDayMode mode) {
+    if (_state.timeMode == mode) return;
+    _commit(_state.copyWith(timeMode: mode));
+  }
+
+  void renameHouse(String newName) {
+    final clean = newName.trim();
+    if (clean.isEmpty) return;
+    _commit(_state.copyWith(houseName: clean));
+  }
+
+  void markTodayTipSeen() {
+    final key = todayDateKey();
+    if (_state.seenTipDates.contains(key)) return;
+    _commit(_state.copyWith(seenTipDates: [..._state.seenTipDates.take(14), key]));
+  }
+
   void selectCat(String catId) {
-    if (_state.activeCatId == catId) return;
     if (!_state.cats.any((c) => c.id == catId)) return;
-    _commit(_state.copyWith(activeCatId: catId));
+    final catRoom = _state.catRooms[catId] ?? HouseRoomId.livingRoom;
+    _commit(_state.copyWith(
+      activeCatId: catId,
+      activeRoomId: _state.unlockedRooms.contains(catRoom) ? catRoom : _state.activeRoomId,
+    ));
   }
 
   void saveCat(CatEntity cat, {required bool isNew}) {
     if (isNew) {
       if (_state.cats.length >= kMaxCats) return;
+      final nextCatRooms = Map<String, HouseRoomId>.from(_state.catRooms)
+        ..[cat.id] = _state.activeRoomId;
       _commit(_state.copyWith(
         cats: [..._state.cats, cat],
         activeCatId: cat.id,
+        catRooms: nextCatRooms,
       ));
+      PanaAudio.instance.play(PanaSfx.unlock);
     } else {
       _commit(_state.copyWith(
         cats: [
@@ -81,7 +117,65 @@ class RoomViewModel extends ChangeNotifier {
     final remaining = _state.cats.where((c) => c.id != catId).toList();
     final nextActive =
         _state.activeCatId == catId ? remaining.first.id : _state.activeCatId;
-    _commit(_state.copyWith(cats: remaining, activeCatId: nextActive));
+    final nextCatRooms = Map<String, HouseRoomId>.from(_state.catRooms)..remove(catId);
+    _commit(_state.copyWith(
+      cats: remaining,
+      activeCatId: nextActive,
+      catRooms: nextCatRooms,
+    ));
+  }
+
+  void moveCatToRoom(String catId, HouseRoomId roomId) {
+    if (!_state.unlockedRooms.contains(roomId)) return;
+    final nextCatRooms = Map<String, HouseRoomId>.from(_state.catRooms)
+      ..[catId] = roomId;
+    _commit(_state.copyWith(catRooms: nextCatRooms));
+  }
+
+  bool selectOrUnlockRoom(HouseRoomId id) {
+    final spec = getHouseRoomSpec(id);
+    final unlocked = spec.cost == 0 || _state.unlockedRooms.contains(id);
+    if (!unlocked && _state.fishCoins < spec.cost) return false;
+
+    final nextRooms = unlocked ? _state.unlockedRooms : [..._state.unlockedRooms, id];
+    final nextLayouts = Map<HouseRoomId, RoomLayout>.from(_state.roomLayouts);
+    final nextUnlockedItems = <RoomItemId>{..._state.unlockedItems};
+
+    if (!unlocked) {
+      nextLayouts.putIfAbsent(id, () => RoomLayout.forRoom(id));
+      nextUnlockedItems.addAll(spec.starterItems);
+      PanaAudio.instance.play(PanaSfx.unlock);
+    } else {
+      PanaAudio.instance.play(PanaSfx.tap);
+    }
+
+    // Bring active cat into newly visited empty room so the house always feels alive!
+    final nextCatRooms = Map<String, HouseRoomId>.from(_state.catRooms);
+    final hasAnyCatHere = _state.cats.any((c) => (nextCatRooms[c.id] ?? HouseRoomId.livingRoom) == id);
+    if (!hasAnyCatHere) {
+      nextCatRooms[_state.activeCat.id] = id;
+    }
+
+    _commit(_state.copyWith(
+      fishCoins: unlocked ? _state.fishCoins : _state.fishCoins - spec.cost,
+      activeRoomId: id,
+      unlockedRooms: nextRooms,
+      roomLayouts: nextLayouts,
+      unlockedItems: nextUnlockedItems.toList(growable: false),
+      catRooms: nextCatRooms,
+    ));
+    return true;
+  }
+
+  void cycleUnlockedRoom(int delta) {
+    if (_state.unlockedRooms.length <= 1) return;
+    final ordered = [
+      for (final r in kHouseRooms)
+        if (_state.unlockedRooms.contains(r.id)) r.id,
+    ];
+    final idx = ordered.indexOf(_state.activeRoomId);
+    final nextIdx = (idx + delta) % ordered.length;
+    selectOrUnlockRoom(ordered[nextIdx < 0 ? ordered.length - 1 : nextIdx]);
   }
 
   (CatEntity updated, MementoMeta? unlocked) _applyCatDelta(
@@ -109,7 +203,8 @@ class RoomViewModel extends ChangeNotifier {
       for (final meta in kMementos) {
         if (meta.id == newId) {
           unlocked = meta;
-          _mementoToast = '${meta.emoji} ${cat.name} gifted you: ${meta.label}!';
+          _mementoToast = '${meta.emoji} ${cat.name} placed ${meta.label} on the shelf!';
+          PanaAudio.instance.play(PanaSfx.unlock);
           break;
         }
       }
@@ -117,23 +212,45 @@ class RoomViewModel extends ChangeNotifier {
     return (updated, unlocked);
   }
 
-  void petCat(String catId) {
+  void petCat(String catId, {bool fullRub = false}) {
     final nextCats = <CatEntity>[];
     for (final c in _state.cats) {
       if (c.id == catId) {
-        final (updated, _) = _applyCatDelta(c, pets: 1, joy: 6, xp: 3);
+        final (updated, _) = _applyCatDelta(
+          c,
+          pets: 1,
+          joy: fullRub ? 10 : 5,
+          xp: fullRub ? 6 : 3,
+        );
         nextCats.add(updated);
       } else {
         nextCats.add(c);
       }
     }
-    _commit(_state.copyWith(cats: nextCats, activeCatId: catId));
+    _commit(_state.copyWith(
+      cats: nextCats,
+      activeCatId: catId,
+      fishCoins: _state.fishCoins + (fullRub ? 1 : 0),
+    ));
   }
 
-  /// Called on Laser Pointer or Rolling Ball pounces — awards +1 Fish Coin every 4 pounces!
+  void recordTreatEaten(String catId) {
+    final nextCats = <CatEntity>[];
+    for (final c in _state.cats) {
+      if (c.id == catId) {
+        final (updated, _) = _applyCatDelta(c, hunger: 8, joy: 4, xp: 2);
+        nextCats.add(updated);
+      } else {
+        nextCats.add(c);
+      }
+    }
+    _commit(_state.copyWith(cats: nextCats));
+  }
+
+  /// Called on Laser Pointer or Rolling Ball pounces — awards +1 Fish Coin every 4 pounces.
   bool recordPlayPounce(String catId) {
-    _laserPounceCount += 1;
-    final earnedCoin = _laserPounceCount % 4 == 0;
+    _playPounceCount += 1;
+    final earnedCoin = _playPounceCount % 4 == 0;
     final nextCats = <CatEntity>[];
     for (final c in _state.cats) {
       if (c.id == catId) {
@@ -143,11 +260,62 @@ class RoomViewModel extends ChangeNotifier {
         nextCats.add(c);
       }
     }
+    if (earnedCoin) {
+      PanaAudio.instance.play(PanaSfx.coin);
+    }
     _commit(_state.copyWith(
       fishCoins: _state.fishCoins + (earnedCoin ? 1 : 0),
       cats: nextCats,
     ));
     return earnedCoin;
+  }
+
+  /// Rewards coins, joy, Bond XP & tracks best score after a Taiyaki Catch mini-game round.
+  int completeMiniGameRound({required int score, required int coinsEarned}) {
+    final nextBest = score > _state.miniGameBestScore ? score : _state.miniGameBestScore;
+    final activeId = _state.activeCat.id;
+    final nextCats = <CatEntity>[];
+    for (final c in _state.cats) {
+      if (c.id == activeId) {
+        final (updated, _) = _applyCatDelta(
+          c,
+          joy: 18,
+          xp: (score ~/ 5).clamp(4, 24),
+        );
+        nextCats.add(updated);
+      } else {
+        nextCats.add(c);
+      }
+    }
+
+    // Also mark daily play task complete if not done yet!
+    final currentLog = _state.todayLogFor(activeId);
+    var extraCoins = 0;
+    var nextLogs = _state.careLogs;
+    if (currentLog.completed[DailyTaskKey.play] != true && score > 0) {
+      final nextCompleted = Map<DailyTaskKey, bool>.from(currentLog.completed)
+        ..[DailyTaskKey.play] = true;
+      final nextLog = currentLog.copyWith(completed: nextCompleted);
+      final bonus = nextLog.allDone && !currentLog.bonusClaimed;
+      extraCoins = DailyTaskKey.play.reward + (bonus ? kDailyAllDoneBonus : 0);
+      nextLogs = Map<String, DailyCareLog>.from(_state.careLogs)
+        ..[careLogKey(activeId)] = nextLog.copyWith(
+          bonusClaimed: currentLog.bonusClaimed || bonus,
+        );
+    }
+
+    final totalCoins = coinsEarned + extraCoins;
+    if (totalCoins > 0) {
+      PanaAudio.instance.play(PanaSfx.unlock);
+    }
+
+    _commit(_state.copyWith(
+      fishCoins: _state.fishCoins + totalCoins,
+      miniGameBestScore: nextBest,
+      cats: nextCats,
+      careLogs: nextLogs,
+    ));
+    return totalCoins;
   }
 
   CareTaskResult completeDailyTask(
@@ -167,7 +335,6 @@ class RoomViewModel extends ChangeNotifier {
           ..[logKey] = currentLog.copyWith(completed: nextCompleted);
         _commit(_state.copyWith(careLogs: nextLogs));
       } else {
-        // Still top up cozy meters even if already checked off today!
         final nextCats = <CatEntity>[];
         for (final c in _state.cats) {
           if (c.id == activeId) {
@@ -219,6 +386,8 @@ class RoomViewModel extends ChangeNotifier {
     final nextLogs = Map<String, DailyCareLog>.from(_state.careLogs)
       ..[logKey] = nextLog.copyWith(bonusClaimed: currentLog.bonusClaimed || bonusAwarded);
 
+    PanaAudio.instance.play(bonusAwarded ? PanaSfx.unlock : PanaSfx.coin);
+
     _commit(_state.copyWith(
       fishCoins: _state.fishCoins + earnedCoins,
       cats: nextCats,
@@ -241,23 +410,32 @@ class RoomViewModel extends ChangeNotifier {
     final nextUnlocked = alreadyUnlocked
         ? _state.unlockedItems
         : [..._state.unlockedItems, id];
-    final nextPlaced = _state.placedItems.contains(id)
-        ? _state.placedItems
-        : [..._state.placedItems, id];
+
+    final currentLayout = _state.activeLayout;
+    final nextPlaced = currentLayout.placedItems.contains(id)
+        ? currentLayout.placedItems
+        : [...currentLayout.placedItems, id];
+    final nextLayouts = Map<HouseRoomId, RoomLayout>.from(_state.roomLayouts)
+      ..[_state.activeRoomId] = currentLayout.copyWith(placedItems: nextPlaced);
+
+    PanaAudio.instance.play(alreadyUnlocked ? PanaSfx.tap : PanaSfx.unlock);
 
     _commit(_state.copyWith(
       fishCoins: alreadyUnlocked ? _state.fishCoins : _state.fishCoins - meta.cost,
       unlockedItems: nextUnlocked,
-      placedItems: nextPlaced,
+      roomLayouts: nextLayouts,
     ));
     return true;
   }
 
   void toggleItemPlaced(RoomItemId id) {
-    final nextPlaced = _state.placedItems.contains(id)
-        ? _state.placedItems.where((i) => i != id).toList()
-        : [..._state.placedItems, id];
-    _commit(_state.copyWith(placedItems: nextPlaced));
+    final currentLayout = _state.activeLayout;
+    final nextPlaced = currentLayout.placedItems.contains(id)
+        ? currentLayout.placedItems.where((i) => i != id).toList()
+        : [...currentLayout.placedItems, id];
+    final nextLayouts = Map<HouseRoomId, RoomLayout>.from(_state.roomLayouts)
+      ..[_state.activeRoomId] = currentLayout.copyWith(placedItems: nextPlaced);
+    _commit(_state.copyWith(roomLayouts: nextLayouts));
   }
 
   void moveCat(String catId, RoomPos pos) {
@@ -266,27 +444,21 @@ class RoomViewModel extends ChangeNotifier {
   }
 
   void moveItem(RoomItemId id, RoomPos pos) {
-    final nextPos = Map<RoomItemId, RoomPos>.from(_state.itemPositions)..[id] = pos;
-    _commit(_state.copyWith(itemPositions: nextPos));
+    final currentLayout = _state.activeLayout;
+    final nextPositions = Map<RoomItemId, RoomPos>.from(currentLayout.itemPositions)
+      ..[id] = pos;
+    final nextLayouts = Map<HouseRoomId, RoomLayout>.from(_state.roomLayouts)
+      ..[_state.activeRoomId] = currentLayout.copyWith(itemPositions: nextPositions);
+    _commit(_state.copyWith(roomLayouts: nextLayouts));
   }
 
-  void resetLayout() {
+  void resetCurrentRoomLayout() {
+    final fresh = RoomLayout.forRoom(_state.activeRoomId);
+    final nextLayouts = Map<HouseRoomId, RoomLayout>.from(_state.roomLayouts)
+      ..[_state.activeRoomId] = fresh;
     _commit(_state.copyWith(
       catPositions: const {},
-      itemPositions: const {},
-      placedItems: _state.placedItems.isEmpty ? kDefaultPlacedItems : _state.placedItems,
+      roomLayouts: nextLayouts,
     ));
-  }
-
-  bool selectOrUnlockRoomTheme(RoomThemeId id) {
-    final spec = getRoomThemeSpec(id);
-    final unlocked = spec.cost == 0 || _state.unlockedThemes.contains(id);
-    if (!unlocked && _state.fishCoins < spec.cost) return false;
-    _commit(_state.copyWith(
-      fishCoins: unlocked ? _state.fishCoins : _state.fishCoins - spec.cost,
-      unlockedThemes: unlocked ? _state.unlockedThemes : [..._state.unlockedThemes, id],
-      roomTheme: id,
-    ));
-    return true;
   }
 }

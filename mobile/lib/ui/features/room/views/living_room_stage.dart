@@ -1,13 +1,15 @@
 import 'dart:math' as math;
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
+import '../../../../domain/models/cat_entity.dart';
 import '../../../../domain/models/household_state.dart';
 import '../../../../domain/models/room_item.dart';
 import '../../../../domain/simulation/cat_simulation.dart';
 import '../../../../domain/simulation/room_floor.dart';
+import '../../../core/audio/pana_audio.dart';
 import '../../../core/sprites/sprite_atlas_cache.dart';
 import '../../../core/theme/atlas_theme.dart';
 import 'room_canvas_painter.dart';
@@ -26,16 +28,20 @@ class LivingRoomController {
 
   void flickToy() => _state?._flickRollingToy();
 
+  void dropTreats() => _state?._dropTreatShower();
+
   void showBanner(String message) => _state?._showBanner(message);
 
   void toggleLaser() => _state?._toggleLaser();
 
-  void toggleDecorate() => _state?._toggleDecorate();
+  void enterDecorate() => _state?._enterDecorate();
 
   void exitDecorate({RoomItemId? newlyPlacedItem}) =>
       _state?._exitDecorate(newlyPlacedItem: newlyPlacedItem);
 }
 
+/// Full-bleed 60/120fps GPU interactive room stage with tactile rub-to-pet,
+/// dropped treats, rolling toy physics, laser chase, and drag-to-decorate.
 class LivingRoomStage extends StatefulWidget {
   const LivingRoomStage({
     super.key,
@@ -44,6 +50,7 @@ class LivingRoomStage extends StatefulWidget {
     required this.decorateMode,
     required this.onDecorateModeChanged,
     required this.onPetCat,
+    required this.onTreatEaten,
     required this.onTapFood,
     required this.onTapWater,
     required this.onTapLitter,
@@ -51,7 +58,6 @@ class LivingRoomStage extends StatefulWidget {
     required this.onMoveCat,
     required this.onMoveItem,
     required this.onRemoveItem,
-    required this.onOpenRoomThemes,
     required this.onStatusChanged,
   });
 
@@ -59,7 +65,8 @@ class LivingRoomStage extends StatefulWidget {
   final HouseholdState household;
   final bool decorateMode;
   final ValueChanged<bool> onDecorateModeChanged;
-  final ValueChanged<String> onPetCat;
+  final void Function(String catId, {bool fullRub}) onPetCat;
+  final ValueChanged<String> onTreatEaten;
   final VoidCallback onTapFood;
   final VoidCallback onTapWater;
   final VoidCallback onTapLitter;
@@ -67,7 +74,6 @@ class LivingRoomStage extends StatefulWidget {
   final void Function(String catId, RoomPos pos) onMoveCat;
   final void Function(RoomItemId id, RoomPos pos) onMoveItem;
   final ValueChanged<RoomItemId> onRemoveItem;
-  final VoidCallback onOpenRoomThemes;
   final ValueChanged<String> onStatusChanged;
 
   @override
@@ -91,13 +97,20 @@ class _LivingRoomStageState extends State<LivingRoomStage>
   final Map<RoomItemId, double> _itemWiggles = {};
   final Map<String, double> _petBlinkUntil = {};
   final List<LaserTrailPoint> _laserTrail = [];
+  final List<DroppedTreat> _treats = [];
+  int _nextTreatId = 1;
   RollingToyState? _rollingToy;
 
   bool _laserMode = false;
   RoomPos? _laserPos;
   int _laserCatches = 0;
-  bool _motionPaused = false;
   RoomDragTarget? _dragTarget;
+
+  // Tactile Rub-to-Pet state
+  String? _rubbedCatId;
+  double _rubProgress = 0.0;
+  Offset? _lastRubOffset;
+
   String? _bubbleCatId;
   String? _bubbleText;
   double _bubbleUntil = 0.0;
@@ -105,8 +118,9 @@ class _LivingRoomStageState extends State<LivingRoomStage>
   int _bannerToken = 0;
   String _lastReportedStatus = '';
 
-  RoomThemeSpec get _themeSpec => getRoomThemeSpec(widget.household.roomTheme);
-  RoomFloor get _floor => RoomFloor(_themeSpec);
+  HouseRoomSpec get _roomSpec => widget.household.activeRoomSpec;
+  RoomFloor get _floor => RoomFloor(_roomSpec);
+  List<CatEntity> get _roomCats => widget.household.catsInRoom(widget.household.activeRoomId);
 
   List<PlacedItem> get _placedItems => [
         for (final id in widget.household.placedItems)
@@ -121,17 +135,7 @@ class _LivingRoomStageState extends State<LivingRoomStage>
   void initState() {
     super.initState();
     widget.controller._attach(this);
-    _simCats = [
-      for (var i = 0; i < widget.household.cats.length; i++)
-        SimCat.initial(
-          widget.household.cats[i].id,
-          _floor.clampToFloor(
-            widget.household.catHomePos(widget.household.cats[i].id, i).x,
-            widget.household.catHomePos(widget.household.cats[i].id, i).y,
-          ),
-          i,
-        ),
-    ];
+    _rebuildSimCats();
     _syncRollingToy();
     _preloadAssets();
     _ticker = createTicker(_onTick)..start();
@@ -144,10 +148,19 @@ class _LivingRoomStageState extends State<LivingRoomStage>
       oldWidget.controller._detach(this);
       widget.controller._attach(this);
     }
-    _syncCatsList();
+    if (oldWidget.household.activeRoomId != widget.household.activeRoomId) {
+      _treats.clear();
+      _rollingToy = null;
+      _laserPos = null;
+      _laserTrail.clear();
+      _rebuildSimCats();
+    } else {
+      _syncCatsList();
+    }
     _syncRollingToy();
-    if (oldWidget.household.roomTheme != widget.household.roomTheme ||
-        oldWidget.household.cats.length != widget.household.cats.length) {
+    if (oldWidget.household.activeRoomId != widget.household.activeRoomId ||
+        oldWidget.household.cats.length != widget.household.cats.length ||
+        oldWidget.household.placedItems.length != widget.household.placedItems.length) {
       _preloadAssets();
     }
     if (widget.decorateMode && _laserMode) {
@@ -169,9 +182,14 @@ class _LivingRoomStageState extends State<LivingRoomStage>
 
   void _preloadAssets() {
     final paths = <String>{
-      _themeSpec.bgAsset,
-      for (final theme in kRoomThemes) theme.bgAsset,
+      _roomSpec.bgAsset,
+      if (_roomSpec.nightBgAsset != null) _roomSpec.nightBgAsset!,
+      for (final room in kHouseRooms) ...[
+        room.bgAsset,
+        if (room.nightBgAsset != null) room.nightBgAsset!,
+      ],
       for (final item in kRoomItems) item.spriteAsset,
+      for (final m in kMementos) m.spriteAsset,
       for (final cat in widget.household.cats) ...cat.coat.allSpriteAssets,
     };
     _cache.preloadAll(paths, onLoaded: () {
@@ -179,16 +197,32 @@ class _LivingRoomStageState extends State<LivingRoomStage>
     });
   }
 
+  void _rebuildSimCats() {
+    final cats = _roomCats;
+    _simCats = [
+      for (var i = 0; i < cats.length; i++)
+        SimCat.initial(
+          cats[i].id,
+          _floor.clampToFloor(
+            widget.household.catHomePos(cats[i].id, i).x,
+            widget.household.catHomePos(cats[i].id, i).y,
+          ),
+          i,
+        ),
+    ];
+  }
+
   void _syncCatsList() {
+    final cats = _roomCats;
     final prev = {for (final c in _simCats) c.id: c};
     _simCats = [
-      for (var i = 0; i < widget.household.cats.length; i++)
-        prev[widget.household.cats[i].id] ??
+      for (var i = 0; i < cats.length; i++)
+        prev[cats[i].id] ??
             SimCat.initial(
-              widget.household.cats[i].id,
+              cats[i].id,
               _floor.clampToFloor(
-                widget.household.catHomePos(widget.household.cats[i].id, i).x,
-                widget.household.catHomePos(widget.household.cats[i].id, i).y,
+                widget.household.catHomePos(cats[i].id, i).x,
+                widget.household.catHomePos(cats[i].id, i).y,
               ),
               i,
             ),
@@ -211,10 +245,7 @@ class _LivingRoomStageState extends State<LivingRoomStage>
         ? 0.016
         : ((elapsed - _lastElapsed).inMicroseconds / 1e6).clamp(0.001, 0.05);
     _lastElapsed = elapsed;
-
-    if (!_motionPaused) {
-      _clockSec += dt;
-    }
+    _clockSec += dt;
 
     // Decay item wiggles
     final doneWiggles = <RoomItemId>[];
@@ -230,8 +261,7 @@ class _LivingRoomStageState extends State<LivingRoomStage>
       _itemWiggles.remove(id);
     }
 
-    // Step autonomous cat AI + physical rolling toy
-    if (!widget.decorateMode && !_motionPaused) {
+    if (!widget.decorateMode) {
       final events = _simulation.step(
         dt: dt,
         cats: _simCats,
@@ -239,6 +269,8 @@ class _LivingRoomStageState extends State<LivingRoomStage>
         floor: _floor,
         laserPos: _laserPos,
         rollingToy: _rollingToy,
+        treats: _treats,
+        rubbedCatId: _rubbedCatId,
       );
 
       for (final ev in events) {
@@ -265,9 +297,20 @@ class _LivingRoomStageState extends State<LivingRoomStage>
             if (ev.itemId != null) _itemWiggles[ev.itemId!] = 0.45;
           case SimEventKind.socialBoop:
             HapticFeedback.selectionClick();
+            PanaAudio.instance.play(PanaSfx.chirp);
             _spawnText(ev.x, ev.y, '♥', AtlasColors.vermilion, size: 18);
+          case SimEventKind.treatEaten:
+            if (ev.treatId != null) {
+              _treats.removeWhere((t) => t.id == ev.treatId);
+            }
+            HapticFeedback.lightImpact();
+            PanaAudio.instance.play(PanaSfx.feed);
+            _spawnText(ev.x, ev.y, '♥', AtlasColors.vermilion, size: 16);
+            _spawnPixels(ev.x, ev.y + 0.02, const Color(0xFFE89B54), count: 5);
+            widget.onTreatEaten(ev.catId);
           case SimEventKind.ballBat:
             HapticFeedback.lightImpact();
+            PanaAudio.instance.play(PanaSfx.bounce);
             _spawnText(ev.x, ev.y, '♪', AtlasColors.yuzu, size: 16);
             _spawnPixels(ev.x, ev.y + 0.02, const Color(0xFFF5B841), count: 5);
             if (widget.onPlayPounce(ev.catId)) {
@@ -275,6 +318,7 @@ class _LivingRoomStageState extends State<LivingRoomStage>
             }
           case SimEventKind.laserCatch:
             HapticFeedback.selectionClick();
+            PanaAudio.instance.play(PanaSfx.bounce);
             _spawnText(ev.x, ev.y, '✦', AtlasColors.yuzu, size: 17);
             _spawnPixels(ev.x, ev.y + 0.02, const Color(0xFFF5B841), count: 5);
             if (mounted) {
@@ -287,7 +331,6 @@ class _LivingRoomStageState extends State<LivingRoomStage>
       }
     }
 
-    // Update particles
     _particles.removeWhere((p) {
       p.life -= dt;
       if (p.life <= 0) return true;
@@ -298,11 +341,10 @@ class _LivingRoomStageState extends State<LivingRoomStage>
       }
       return false;
     });
-    if (_particles.length > 60) {
-      _particles.removeRange(0, _particles.length - 60);
+    if (_particles.length > 64) {
+      _particles.removeRange(0, _particles.length - 64);
     }
 
-    // Update laser beam trail
     if (_laserMode && _laserPos != null) {
       _laserTrail.add(LaserTrailPoint(x: _laserPos!.x, y: _laserPos!.y));
     }
@@ -319,7 +361,6 @@ class _LivingRoomStageState extends State<LivingRoomStage>
       _bubbleCatId = null;
     }
 
-    // Sync active cat's live status label quietly every ~0.3s
     _statusSyncAcc += dt;
     if (_statusSyncAcc >= 0.30) {
       _statusSyncAcc = 0;
@@ -343,19 +384,24 @@ class _LivingRoomStageState extends State<LivingRoomStage>
   RoomSceneData _buildScene() {
     return RoomSceneData(
       time: _clockSec,
-      themeSpec: _themeSpec,
-      cats: widget.household.cats,
+      roomSpec: _roomSpec,
+      timeMode: widget.household.timeMode,
+      cats: _roomCats,
       simCats: _simCats,
       activeCatId: widget.household.activeCatId,
       items: _placedItems,
       itemWiggles: _itemWiggles,
       particles: _particles,
+      shelfMementos: widget.household.shelfMementos,
+      treats: _treats,
       laserMode: _laserMode,
       laserPos: _laserPos,
       laserTrail: _laserTrail,
       rollingToy: _rollingToy,
       decorateMode: widget.decorateMode,
       dragTarget: _dragTarget,
+      rubbedCatId: _rubbedCatId,
+      rubProgress: _rubProgress,
       catBubbleCatId: _bubbleCatId,
       catBubbleText: _bubbleText,
       petBlinkUntil: _petBlinkUntil,
@@ -426,7 +472,7 @@ class _LivingRoomStageState extends State<LivingRoomStage>
   void _showBanner(String message) {
     final token = ++_bannerToken;
     setState(() => _bannerText = message);
-    Future<void>.delayed(const Duration(milliseconds: 2100), () {
+    Future<void>.delayed(const Duration(milliseconds: 2200), () {
       if (mounted && _bannerToken == token) {
         setState(() => _bannerText = null);
       }
@@ -441,23 +487,53 @@ class _LivingRoomStageState extends State<LivingRoomStage>
         _itemWiggles[itemId] = 0.45;
         _simulation.commandCatToItem(sim, it, _floor, emote: emote);
         if (bubble != null) _showBubble(sim.id, bubble);
-        if (itemId == RoomItemId.food) {
+        if (itemId == RoomItemId.food ||
+            itemId == RoomItemId.bambooBowls ||
+            itemId == RoomItemId.autoFeeder) {
+          PanaAudio.instance.play(PanaSfx.feed);
           _spawnPixels(it.x, it.y - 0.02, const Color(0xFFE89B54), count: 5);
         } else if (itemId == RoomItemId.water) {
+          PanaAudio.instance.play(PanaSfx.water);
           _spawnPixels(it.x, it.y - 0.02, const Color(0xFF6EC1E4),
               count: 6, kind: ParticleKind.water);
         }
         return;
       }
     }
+    // If food dish isn't placed in this room (e.g. Garden/Loft), scatter treats instead!
+    if (itemId == RoomItemId.food) {
+      _dropTreatShower();
+    }
+  }
+
+  void _dropTreatShower() {
+    HapticFeedback.lightImpact();
+    PanaAudio.instance.play(PanaSfx.feed);
+    final baseY = (_roomSpec.floorTopY + _roomSpec.floorBottomY) * 0.56;
+    for (var i = 0; i < 4; i++) {
+      final rawX = 0.34 + _rng.nextDouble() * 0.34;
+      final rawY = baseY + (_rng.nextDouble() - 0.5) * 0.14;
+      final pt = _floor.clampToFloor(rawX, rawY);
+      _treats.add(DroppedTreat(
+        id: _nextTreatId++,
+        x: pt.x,
+        y: pt.y,
+        bounce: 0.055 + i * 0.012,
+      ));
+    }
+    if (_treats.length > 10) {
+      _treats.removeRange(0, _treats.length - 10);
+    }
+    _showBanner('Tossed crunchy treats!');
   }
 
   void _flickRollingToy({Offset? velocity}) {
     if (_rollingToy == null) {
-      _showBanner('Place the Fish Toy in Decor to roll it!');
+      _showBanner('Place Fish Toy in Build to roll it!');
       return;
     }
     HapticFeedback.lightImpact();
+    PanaAudio.instance.play(PanaSfx.bounce);
     if (velocity != null && velocity.distance > 40) {
       _rollingToy!.vx = (velocity.dx / 420).clamp(-0.85, 0.85);
       _rollingToy!.vy = (velocity.dy / 420).clamp(-0.65, 0.65);
@@ -471,6 +547,7 @@ class _LivingRoomStageState extends State<LivingRoomStage>
 
   void _toggleLaser() {
     HapticFeedback.mediumImpact();
+    PanaAudio.instance.play(PanaSfx.tap);
     if (_laserMode) {
       setState(() {
         _laserMode = false;
@@ -484,72 +561,72 @@ class _LivingRoomStageState extends State<LivingRoomStage>
       setState(() {
         _laserCatches = 0;
         _laserMode = true;
-        _laserPos = const RoomPos(0.52, 0.70);
+        _laserPos = const RoomPos(0.52, 0.72);
       });
       Future<void>.delayed(const Duration(milliseconds: 1400), () {
-        if (mounted &&
-            _laserMode &&
-            _laserPos?.x == 0.52 &&
-            _laserPos?.y == 0.70) {
+        if (mounted && _laserMode && _laserPos?.x == 0.52 && _laserPos?.y == 0.72) {
           _laserPos = null;
         }
       });
     }
   }
 
-  void _toggleDecorate() {
+  void _enterDecorate() {
     HapticFeedback.mediumImpact();
-    if (widget.decorateMode) {
-      _exitDecorate();
-    } else {
-      setState(() {
-        _laserMode = false;
-        _laserPos = null;
-        _laserTrail.clear();
-      });
-      widget.onDecorateModeChanged(true);
-    }
+    setState(() {
+      _laserMode = false;
+      _laserPos = null;
+      _laserTrail.clear();
+    });
+    widget.onDecorateModeChanged(true);
   }
 
   void _exitDecorate({RoomItemId? newlyPlacedItem}) {
     HapticFeedback.lightImpact();
     _dragTarget = null;
     widget.onDecorateModeChanged(false);
-    if (newlyPlacedItem != null &&
-        widget.household.placedItems.contains(newlyPlacedItem)) {
+    if (newlyPlacedItem != null && widget.household.placedItems.contains(newlyPlacedItem)) {
       Future<void>.delayed(const Duration(milliseconds: 150), () {
         if (!mounted) return;
         _sendActiveCatToItem(newlyPlacedItem, emote: '!');
-        final meta = kRoomItemMap[newlyPlacedItem];
-        if (meta != null) {
-          _showBanner('${widget.household.activeCat.name} noticed ${meta.shortLabel}!');
-        }
       });
     }
   }
 
-  void _petCatById(String catId) {
-    HapticFeedback.lightImpact();
-    widget.onPetCat(catId);
-    _petBlinkUntil[catId] = _clockSec + 1.4;
+  void _petCatById(String catId, {bool fullRub = false}) {
+    if (fullRub) {
+      HapticFeedback.mediumImpact();
+      PanaAudio.instance.play(PanaSfx.chirp);
+    } else {
+      HapticFeedback.lightImpact();
+      PanaAudio.instance.play(PanaSfx.purr);
+    }
+    widget.onPetCat(catId, fullRub: fullRub);
+    _petBlinkUntil[catId] = _clockSec + (fullRub ? 2.0 : 1.4);
     for (final s in _simCats) {
       if (s.id == catId) {
-        s.jumpHeight = 0.036;
-        _spawnText(s.x - 0.04, math.max(0.12, s.y - 0.11), '♥', AtlasColors.vermilion, size: 18);
-        _spawnText(s.x + 0.05, math.max(0.10, s.y - 0.14), '♥', const Color(0xFFE86878), size: 15);
+        s.jumpHeight = fullRub ? 0.042 : 0.030;
+        _spawnText(s.x - 0.04, math.max(0.12, s.y - 0.09), '♥', AtlasColors.vermilion, size: 19);
+        _spawnText(s.x + 0.05, math.max(0.10, s.y - 0.12), '♥', const Color(0xFFE86878), size: 15);
+        if (fullRub) {
+          _spawnText(s.x, math.max(0.10, s.y - 0.14), '+1 🐟', AtlasColors.yuzu, size: 14);
+          _spawnPixels(s.x, s.y - 0.06, const Color(0xFFFF8FA3), count: 8);
+        }
         final cat = widget.household.cats.firstWhere(
           (c) => c.id == catId,
           orElse: () => widget.household.activeCat,
         );
-        const lines = ['Mrrp~ ♡', 'Purrrr...', '*slow blink*', 'Chin scratches!'];
-        _showBubble(catId, lines[cat.petsCount % lines.length]);
+        const lines = ['Mrrp~ ♡', 'Purrrrr...', '*slow blink*', 'Chin scratches!'];
+        _showBubble(catId, fullRub ? 'Purrrrr~ ♥' : lines[cat.petsCount % lines.length]);
         break;
       }
     }
   }
 
   void _handleTapItem(RoomItemId itemId) {
-    if (itemId == RoomItemId.food) {
+    if (itemId == RoomItemId.food ||
+        itemId == RoomItemId.bambooBowls ||
+        itemId == RoomItemId.autoFeeder) {
       widget.onTapFood();
       return;
     }
@@ -566,430 +643,285 @@ class _LivingRoomStageState extends State<LivingRoomStage>
       return;
     }
     HapticFeedback.selectionClick();
+    PanaAudio.instance.play(PanaSfx.tap);
     final meta = kRoomItemMap[itemId]!;
     _sendActiveCatToItem(itemId, emote: '!', bubble: meta.reaction);
   }
 
   RoomPos _offsetToPos(Offset local, Size size) {
     return RoomPos(
-      (local.dx / math.max(1.0, size.width)).clamp(0.08, 0.92),
-      (local.dy / math.max(1.0, size.height)).clamp(0.14, 0.92),
+      (local.dx / math.max(1.0, size.width)).clamp(0.06, 0.94),
+      (local.dy / math.max(1.0, size.height)).clamp(0.12, 0.94),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final borderColor = widget.decorateMode
-        ? AtlasColors.persimmon
-        : _laserMode
-            ? AtlasColors.vermilion
-            : AtlasColors.cocoa;
-
-    return Container(
-      decoration: BoxDecoration(
-        color: const Color(0xFFEAD8B8),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: borderColor, width: 3),
-        boxShadow: const [
-          BoxShadow(
-            color: AtlasColors.cocoa,
-            offset: Offset(0, 5),
-            blurRadius: 0,
-          ),
-        ],
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: AspectRatio(
-        aspectRatio: 5 / 6,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final stageSize = Size(constraints.maxWidth, constraints.maxHeight);
-            return Stack(
-              fit: StackFit.expand,
-              children: [
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTapUp: (details) {
-                    if (_laserMode) {
-                      _laserPos = _offsetToPos(details.localPosition, stageSize);
-                      return;
-                    }
-                    final hit = hitTestRoom(
-                      localOffset: details.localPosition,
-                      size: stageSize,
-                      scene: _buildScene(),
-                      cache: _cache,
-                    );
-                    if (widget.decorateMode) {
-                      if (hit is HitRemoveItem) {
-                        HapticFeedback.lightImpact();
-                        widget.onRemoveItem(hit.itemId);
-                      }
-                      return;
-                    }
-                    if (hit is HitCat) {
-                      _petCatById(hit.catId);
-                    } else if (hit is HitItem) {
-                      _handleTapItem(hit.itemId);
-                    } else {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final stageSize = Size(constraints.maxWidth, constraints.maxHeight);
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapUp: (details) {
+                if (_laserMode) {
+                  _laserPos = _offsetToPos(details.localPosition, stageSize);
+                  return;
+                }
+                final hit = hitTestRoom(
+                  localOffset: details.localPosition,
+                  size: stageSize,
+                  scene: _buildScene(),
+                  cache: _cache,
+                );
+                if (widget.decorateMode) {
+                  if (hit is HitRemoveItem) {
+                    HapticFeedback.lightImpact();
+                    PanaAudio.instance.play(PanaSfx.tap);
+                    widget.onRemoveItem(hit.itemId);
+                  }
+                  return;
+                }
+                if (hit is HitCat) {
+                  _petCatById(hit.catId);
+                } else if (hit is HitItem) {
+                  _handleTapItem(hit.itemId);
+                } else {
+                  HapticFeedback.selectionClick();
+                  final raw = _offsetToPos(details.localPosition, stageSize);
+                  final floorPt = _floor.clampToFloor(raw.x, raw.y);
+                  _spawnRipple(floorPt.x, floorPt.y);
+                  final active = _activeSimCat();
+                  if (active != null) {
+                    _simulation.commandCatToPoint(active, floorPt, _floor);
+                  }
+                }
+              },
+              onPanStart: (details) {
+                final raw = _offsetToPos(details.localPosition, stageSize);
+                if (_laserMode) {
+                  _laserPos = raw;
+                  return;
+                }
+                final hit = hitTestRoom(
+                  localOffset: details.localPosition,
+                  size: stageSize,
+                  scene: _buildScene(),
+                  cache: _cache,
+                );
+                if (widget.decorateMode) {
+                  if (hit is HitCat) {
+                    HapticFeedback.selectionClick();
+                    _dragTarget = RoomDragCatTarget(hit.catId, hit.pos);
+                  } else if (hit is HitItem) {
+                    HapticFeedback.selectionClick();
+                    _dragTarget = RoomDragItemTarget(hit.itemId, hit.pos);
+                  }
+                  return;
+                }
+                // Tactile Rub-to-Pet directly on a cat!
+                if (hit is HitCat) {
+                  _rubbedCatId = hit.catId;
+                  _rubProgress = 0.08;
+                  _lastRubOffset = details.localPosition;
+                  HapticFeedback.selectionClick();
+                  PanaAudio.instance.play(PanaSfx.purr);
+                }
+              },
+              onPanUpdate: (details) {
+                final raw = _offsetToPos(details.localPosition, stageSize);
+                if (_laserMode) {
+                  _laserPos = raw;
+                  return;
+                }
+                if (widget.decorateMode && _dragTarget != null) {
+                  final clamped = _floor.clampToFloor(raw.x, raw.y);
+                  final cur = _dragTarget;
+                  if (cur is RoomDragCatTarget) {
+                    _dragTarget = RoomDragCatTarget(cur.catId, clamped);
+                  } else if (cur is RoomDragItemTarget) {
+                    _dragTarget = RoomDragItemTarget(cur.itemId, clamped);
+                  }
+                  return;
+                }
+                if (_rubbedCatId != null && _lastRubOffset != null) {
+                  final delta = (details.localPosition - _lastRubOffset!).distance;
+                  _lastRubOffset = details.localPosition;
+                  if (delta > 1.5) {
+                    _rubProgress += delta / 260.0;
+                    PanaAudio.instance.play(PanaSfx.purr);
+                    if (_rng.nextDouble() < 0.25) {
                       HapticFeedback.selectionClick();
-                      final raw = _offsetToPos(details.localPosition, stageSize);
-                      final floorPt = _floor.clampToFloor(raw.x, raw.y);
-                      _spawnRipple(floorPt.x, floorPt.y);
-                      final active = _activeSimCat();
-                      if (active != null) {
-                        _simulation.commandCatToPoint(active, floorPt, _floor);
-                      }
-                    }
-                  },
-                  onPanStart: (details) {
-                    final raw = _offsetToPos(details.localPosition, stageSize);
-                    if (_laserMode) {
-                      _laserPos = raw;
-                      return;
-                    }
-                    if (widget.decorateMode) {
-                      final hit = hitTestRoom(
-                        localOffset: details.localPosition,
-                        size: stageSize,
-                        scene: _buildScene(),
-                        cache: _cache,
+                      final sim = _simCats.firstWhere(
+                        (s) => s.id == _rubbedCatId,
+                        orElse: () => _simCats.first,
                       );
-                      if (hit is HitCat) {
-                        HapticFeedback.selectionClick();
-                        _dragTarget = RoomDragCatTarget(hit.catId, hit.pos);
-                      } else if (hit is HitItem) {
-                        HapticFeedback.selectionClick();
-                        _dragTarget = RoomDragItemTarget(hit.itemId, hit.pos);
+                      _spawnText(
+                        sim.x + (_rng.nextDouble() - 0.5) * 0.08,
+                        sim.y - 0.08,
+                        '♥',
+                        const Color(0xFFE86878),
+                        size: 13,
+                      );
+                    }
+                    if (_rubProgress >= 1.0) {
+                      final doneId = _rubbedCatId!;
+                      _rubbedCatId = null;
+                      _rubProgress = 0.0;
+                      _lastRubOffset = null;
+                      _petCatById(doneId, fullRub: true);
+                    }
+                  }
+                }
+              },
+              onPanEnd: (details) {
+                if (_rubbedCatId != null) {
+                  _rubbedCatId = null;
+                  _rubProgress = 0.0;
+                  _lastRubOffset = null;
+                  return;
+                }
+                if (_laserMode) {
+                  _laserPos = null;
+                  return;
+                }
+                if (widget.decorateMode && _dragTarget != null) {
+                  final cur = _dragTarget!;
+                  HapticFeedback.lightImpact();
+                  if (cur is RoomDragCatTarget) {
+                    widget.onMoveCat(cur.catId, cur.pos);
+                    for (final s in _simCats) {
+                      if (s.id == cur.catId) {
+                        s
+                          ..x = cur.pos.x
+                          ..y = cur.pos.y
+                          ..targetX = cur.pos.x
+                          ..targetY = cur.pos.y
+                          ..behavior = CatBehavior.idle
+                          ..targetItemId = null
+                          ..pendingBehavior = null
+                          ..jumpHeight = 0
+                          ..timer = 2.0;
                       }
                     }
-                  },
-                  onPanUpdate: (details) {
-                    final raw = _offsetToPos(details.localPosition, stageSize);
-                    if (_laserMode) {
-                      _laserPos = raw;
-                      return;
+                  } else if (cur is RoomDragItemTarget) {
+                    widget.onMoveItem(cur.itemId, cur.pos);
+                    if (cur.itemId == RoomItemId.toy && _rollingToy != null) {
+                      _rollingToy!
+                        ..x = cur.pos.x
+                        ..y = cur.pos.y
+                        ..vx = 0
+                        ..vy = 0;
                     }
-                    if (widget.decorateMode && _dragTarget != null) {
-                      final clamped = _floor.clampToFloor(raw.x, raw.y);
-                      final cur = _dragTarget;
-                      if (cur is RoomDragCatTarget) {
-                        _dragTarget = RoomDragCatTarget(cur.catId, clamped);
-                      } else if (cur is RoomDragItemTarget) {
-                        _dragTarget = RoomDragItemTarget(cur.itemId, clamped);
-                      }
-                    }
-                  },
-                  onPanEnd: (details) {
-                    if (_laserMode) {
-                      _laserPos = null;
-                      return;
-                    }
-                    if (widget.decorateMode && _dragTarget != null) {
-                      final cur = _dragTarget!;
-                      HapticFeedback.lightImpact();
-                      if (cur is RoomDragCatTarget) {
-                        widget.onMoveCat(cur.catId, cur.pos);
-                        for (final s in _simCats) {
-                          if (s.id == cur.catId) {
-                            s
-                              ..x = cur.pos.x
-                              ..y = cur.pos.y
-                              ..targetX = cur.pos.x
-                              ..targetY = cur.pos.y
-                              ..behavior = CatBehavior.idle
-                              ..targetItemId = null
-                              ..pendingBehavior = null
-                              ..jumpHeight = 0
-                              ..timer = 2.0;
-                          }
-                        }
-                      } else if (cur is RoomDragItemTarget) {
-                        widget.onMoveItem(cur.itemId, cur.pos);
-                        if (cur.itemId == RoomItemId.toy && _rollingToy != null) {
-                          _rollingToy!
-                            ..x = cur.pos.x
-                            ..y = cur.pos.y
-                            ..vx = 0
-                            ..vy = 0;
-                        }
-                      }
-                      _dragTarget = null;
-                      return;
-                    }
-                    // In normal play mode, a crisp flick across the room tosses the Taiyaki Toy!
-                    if (details.velocity.pixelsPerSecond.distance > 260 &&
-                        _rollingToy != null) {
-                      _flickRollingToy(velocity: details.velocity.pixelsPerSecond);
-                    }
-                  },
-                  child: CustomPaint(
-                    painter: RoomCanvasPainter(
-                      repaintSignal: _repaintSignal,
-                      sceneProvider: _buildScene,
-                      cache: _cache,
+                  }
+                  _dragTarget = null;
+                  return;
+                }
+                // Crisp flick across open floor rolls the Taiyaki Toy!
+                if (details.velocity.pixelsPerSecond.distance > 280 &&
+                    _rollingToy != null) {
+                  _flickRollingToy(velocity: details.velocity.pixelsPerSecond);
+                }
+              },
+              child: CustomPaint(
+                painter: RoomCanvasPainter(
+                  repaintSignal: _repaintSignal,
+                  sceneProvider: _buildScene,
+                  cache: _cache,
+                ),
+              ),
+            ),
+
+            // Laser Mode top bar (only visible while laser pointer is active)
+            if (_laserMode)
+              Positioned(
+                top: MediaQuery.paddingOf(context).top + 10,
+                left: 14,
+                right: 14,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: AtlasColors.vermilionSoft,
+                        borderRadius: BorderRadius.circular(13),
+                        border: Border.all(color: AtlasColors.cocoa, width: 2),
+                        boxShadow: const [
+                          BoxShadow(color: AtlasColors.cocoa, offset: Offset(0, 2.5)),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 9,
+                            height: 9,
+                            decoration: const BoxDecoration(
+                              color: Color(0xFFFF3B30),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 7),
+                          Text(
+                            'Drag anywhere · $_laserCatches',
+                            style: AtlasText.body(
+                              size: 13,
+                              weight: FontWeight.w800,
+                              color: AtlasColors.vermilion,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
+                    PixelButton(
+                      backgroundColor: AtlasColors.cocoa,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                      onTap: _toggleLaser,
+                      child: Text(
+                        'Stop',
+                        style: AtlasText.pixel(size: 11, color: AtlasColors.paper),
+                      ),
+                    ),
+                  ],
                 ),
+              ),
 
-                // Top Overlay Controls
-                Positioned(
-                  top: 10,
-                  left: 10,
-                  right: 10,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: widget.decorateMode
-                        ? [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 6,
-                              ),
-                              decoration: BoxDecoration(
-                                color: AtlasColors.paper.withValues(alpha: 0.96),
-                                borderRadius: BorderRadius.circular(11),
-                                border: Border.all(color: AtlasColors.cocoa, width: 2),
-                                boxShadow: const [
-                                  BoxShadow(
-                                    color: AtlasColors.cocoa,
-                                    offset: Offset(0, 2),
-                                  ),
-                                ],
-                              ),
-                              child: Text(
-                                '✋ Drag cats or items',
-                                style: AtlasText.pixel(size: 10),
-                              ),
-                            ),
-                            PixelButton(
-                              backgroundColor: AtlasColors.matcha,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 6,
-                              ),
-                              onTap: () => _exitDecorate(),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(Icons.check, size: 14, color: Colors.white),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    'Done',
-                                    style: AtlasText.pixel(size: 11, color: Colors.white),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ]
-                        : _laserMode
-                            ? [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 6,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: AtlasColors.vermilionSoft,
-                                    borderRadius: BorderRadius.circular(11),
-                                    border: Border.all(color: AtlasColors.cocoa, width: 2),
-                                    boxShadow: const [
-                                      BoxShadow(
-                                        color: AtlasColors.cocoa,
-                                        offset: Offset(0, 2),
-                                      ),
-                                    ],
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Container(
-                                        width: 9,
-                                        height: 9,
-                                        decoration: const BoxDecoration(
-                                          color: Color(0xFFFF3B30),
-                                          shape: BoxShape.circle,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        'Drag anywhere · $_laserCatches',
-                                        style: AtlasText.pixel(
-                                          size: 10,
-                                          color: AtlasColors.vermilion,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                PixelButton(
-                                  backgroundColor: AtlasColors.cocoa,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 6,
-                                  ),
-                                  onTap: _toggleLaser,
-                                  child: Text(
-                                    'Stop',
-                                    style: AtlasText.pixel(
-                                      size: 11,
-                                      color: AtlasColors.paper,
-                                    ),
-                                  ),
-                                ),
-                              ]
-                            : [
-                                Row(
-                                  children: [
-                                    PixelButton(
-                                      backgroundColor:
-                                          AtlasColors.paper.withValues(alpha: 0.95),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 9,
-                                        vertical: 6,
-                                      ),
-                                      onTap: widget.onOpenRoomThemes,
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          const Icon(
-                                            Icons.landscape_outlined,
-                                            size: 14,
-                                            color: AtlasColors.persimmon,
-                                          ),
-                                          const SizedBox(width: 4),
-                                          Text('Room', style: AtlasText.pixel(size: 10)),
-                                        ],
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    PixelButton(
-                                      backgroundColor:
-                                          AtlasColors.paper.withValues(alpha: 0.95),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 9,
-                                        vertical: 6,
-                                      ),
-                                      onTap: _toggleLaser,
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Container(
-                                            width: 9,
-                                            height: 9,
-                                            decoration: BoxDecoration(
-                                              color: const Color(0xFFE03E36),
-                                              shape: BoxShape.circle,
-                                              border: Border.all(
-                                                color: AtlasColors.cocoa,
-                                                width: 1.2,
-                                              ),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 4),
-                                          Text('Laser', style: AtlasText.pixel(size: 10)),
-                                        ],
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    PixelButton(
-                                      backgroundColor:
-                                          AtlasColors.paper.withValues(alpha: 0.92),
-                                      padding: const EdgeInsets.all(6),
-                                      onTap: () =>
-                                          setState(() => _motionPaused = !_motionPaused),
-                                      child: Icon(
-                                        _motionPaused ? Icons.play_arrow : Icons.pause,
-                                        size: 14,
-                                        color: AtlasColors.inkSoft,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                Stack(
-                                  clipBehavior: Clip.none,
-                                  children: [
-                                    PixelButton(
-                                      backgroundColor:
-                                          AtlasColors.paper.withValues(alpha: 0.95),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 6,
-                                      ),
-                                      onTap: _toggleDecorate,
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          const Icon(
-                                            Icons.edit_outlined,
-                                            size: 13,
-                                            color: AtlasColors.persimmon,
-                                          ),
-                                          const SizedBox(width: 4),
-                                          Text('Decorate', style: AtlasText.pixel(size: 10)),
-                                        ],
-                                      ),
-                                    ),
-                                    if (widget.household.hasAffordableNewItem)
-                                      Positioned(
-                                        top: -3,
-                                        right: -3,
-                                        child: Container(
-                                          width: 10,
-                                          height: 10,
-                                          decoration: BoxDecoration(
-                                            color: AtlasColors.yuzu,
-                                            shape: BoxShape.circle,
-                                            border: Border.all(
-                                              color: AtlasColors.cocoa,
-                                              width: 1.5,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ],
-                  ),
-                ),
-
-                // Floating Coin / Event Banner (positioned clear of top controls)
-                if (_bannerText != null)
-                  Positioned(
-                    top: 56,
-                    left: 16,
-                    right: 16,
-                    child: IgnorePointer(
-                      child: Center(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AtlasColors.yuzu,
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(color: AtlasColors.cocoa, width: 2),
-                            boxShadow: const [
-                              BoxShadow(
-                                color: AtlasColors.cocoa,
-                                offset: Offset(0, 3),
-                              ),
-                            ],
-                          ),
-                          child: Text(
-                            _bannerText!,
-                            style: AtlasText.pixel(size: 11, color: Colors.white),
-                          ),
+            // Floating Coin / Event Banner (cleanly positioned below top HUD)
+            if (_bannerText != null)
+              Positioned(
+                top: MediaQuery.paddingOf(context).top + 64,
+                left: 20,
+                right: 20,
+                child: IgnorePointer(
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: AtlasColors.yuzu,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: AtlasColors.cocoa, width: 2),
+                        boxShadow: const [
+                          BoxShadow(color: AtlasColors.cocoa, offset: Offset(0, 3)),
+                        ],
+                      ),
+                      child: Text(
+                        _bannerText!,
+                        style: AtlasText.body(
+                          size: 13,
+                          weight: FontWeight.w800,
+                          color: Colors.white,
                         ),
                       ),
                     ),
                   ),
-              ],
-            );
-          },
-        ),
-      ),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }

@@ -1,37 +1,37 @@
 # Pana — Build Roadmap & Sub-Stage Checklist
 
-**App:** Pana (`com.jotadebeese.pana`) — Cozy native iOS & Android pet companion game + calm, zero-overwhelm pet owner guide (cats first, built to grow into all pets).
+**App:** Pana (`com.jotadebeese.pana`) — Cozy native iOS & Android multi-room pet house game + calm, zero-overwhelm pet owner guide (cats first, built to grow into all pets).
 **Stack:** Flutter (Dart + Impeller Metal/Vulkan) in `mobile/` · Lean Go API (Part 4+) in `server/`. *(Root Next.js app is archived prototype/art reference only.)*
 
 ## Working Rule
-Work on **one sub-stage at a time**. Do not mark a sub-stage `[x]` or start the next one until:
+Work in focused, verified sub-stages. Before marking any sub-stage `[x]`:
 1. `flutter analyze` has **0 issues** and `flutter test` passes.
-2. Visual QA / screenshots pass with zero clutter or layout overflow.
+2. Visual QA screenshots at `390×844` pass with zero clutter, clipping, or floating artifacts.
 3. Juan tests the native build on his **iPhone 13 Pro** (`git pull && cd mobile && flutter run --release`) and signs off.
 
-**Current Active Sub-Stage:** `1A — Full-Bleed Layout & Visual Breathing Room`
+**Current Active Sprint:** `Parts 1A–1D + 2A–2D + 3A (Multi-Room House, Huge Decor Catalog, Tactile Living World, Cozy Audio, Illustrated Cat Guide & Taiyaki Catch Mini-Game)`
 
 ---
 
 ## Foundation
-- [x] **0. Native Flutter Foundation & iPhone Pipeline** — Flutter 3.50.3 scaffold (`mobile/`), renamed to **Pana** (`com.jotadebeese.pana`), 57 16-bit WebP sprites bundled, initial GPU living room + perspective floor + rolling toy physics verified natively on iPhone 13 Pro.
+- [x] **0. Native Flutter Foundation & iPhone Pipeline** — Flutter 3.50.3 scaffold (`mobile/`), renamed to **Pana** (`com.jotadebeese.pana`), verified natively on iPhone 13 Pro.
 
-## Part 1 — Home Screen, World & Game Feel
-- [ ] **1A. Full-Bleed Layout & Visual Breathing Room** — Remove home-screen clutter (~18 pills/duplicate buttons). Full-bleed living room (~75–80% of screen), minimal floating HUD, crisp typography hierarchy (pixel display font for headers/badges only; clean readable font everywhere else).
-- [ ] **1B. Tactile Interactions & Haptics** — Rub/stroke finger directly on pet to pet (building purr haptics → slow-blink + hearts), pour/drop food & treats directly onto bowl/tatami, flick toys with momentum, polished Decorate Mode drag/snap feel.
-- [ ] **1C. Living Atmosphere & Idle Life** — Local time-of-day lighting (morning → midday → sunset → lantern night, plus manual override), richer pet micro-animations (ear twitches, tail swishes, kneading, stretching, rubbing furniture), and earned mementos physically displayed on the room's wooden wall shelf.
-- [ ] **1D. Cozy Sound Design** — Low-latency native SFX (soft purr while petting, chirps/meows, wooden taps, kibble/water sounds, chimes) + optional room ambience with 1-tap mute toggle.
+## Part 1 — Multi-Room House, Best-in-Market Art & Game Feel
+- [ ] **1A. Full-Bleed Multi-Room House & Calm HUD** — Expandable 2-story Japanese cat house (6 unlockable rooms with per-room saved layouts & House Blueprint map), tall full-bleed 9:16 museum-grade 16-bit rooms, minimal floating HUD, crisp typography (`Silkscreen` headers/badges + `Nunito` UI).
+- [ ] **1B. Huge Inventory, Decorate Mode & Tactile Interactions** — 28+ categorized furniture/decor items (`Cozy`, `Play`, `Care`, `Decor`), rub-to-pet directly on pets (building purr haptics → slow-blink + hearts), drop/pour treats & food, flick rolling toys, polished drag/snap Decorate Mode.
+- [ ] **1C. Living Atmosphere, Time-of-Day & Shelf Mementos** — Automatic local time-of-day lighting (morning → afternoon → sunset → lantern night + manual preview), richer idle pet life, multi-room roaming, and physical pixel-art mementos displayed on the room's wooden shelf.
+- [ ] **1D. Cozy Native Sound Design** — Bundled low-latency cozy SFX (purr, chirps, wooden UI taps, kibble crunch, water bloop, coin chime) with 1-tap mute toggle.
 
-## Part 2 — Know Your Cat (Useful, Zero Overwhelm)
-- [ ] **2A. Visual Body Language Decoder (`Decode`)** — Tap illustrated Tail / Ears / Eyes / Posture cues → instant 1-line meaning + *"what to do right now"*.
-- [ ] **2B. Calm Health Check & Feline Grimace Scale (`Checkup`)** — 2-tap calm symptom check + illustrated Feline Grimace Scale face matcher → Green / Watch / Vet Now guidance + 1-tap ER sheet.
-- [ ] **2C. Safe/Toxic Instant Lookup & Smart Bowls (`Care`)** — 1-second food/plant safety search (`SAFE` / `CAUTION` / `TOXIC`) + daily wet/dry food & water targets from age & weight.
-- [ ] **2D. Daily Micro-Tip in the Room** — Optional 1-a-day thought bubble from your cat teaching one memorable behavior/care insight naturally inside the world.
+## Part 2 — Know Your Cat (Illustrated, Zero Overwhelm)
+- [ ] **2A. Visual Body Language Decoder (`Decode`)** — Bespoke 16-bit illustrated Tail / Ears / Eyes / Posture cards → instant 1-line meaning + *"what to do right now"*.
+- [ ] **2B. Calm Health Check & Feline Grimace Scale (`Checkup`)** — 2-tap calm symptom check + illustrated 3-level Feline Grimace Scale face matcher → Green / Watch / Vet Now guidance + 1-tap ER red-flag card.
+- [ ] **2C. Safe/Toxic Instant Lookup & Smart Bowls (`Care`)** — 60+ vetted foods/plants/items instant search (`SAFE` / `CAUTION` / `TOXIC`) + tailored daily wet/dry food & water targets from age & weight.
+- [ ] **2D. Daily Micro-Tip in the Room** — Gentle optional daily thought bubble from your pet sharing a memorable care insight naturally inside the world.
 
 ## Part 3 — Game Depth & Progression
-- [ ] **3A. Playable 120fps Mini-Game (*Taiyaki Catch*)** — Juicy 45s native arcade mini-game with combos, toxic-lily dodges, haptics, SFX, high scores, and Fish Coin rewards.
-- [ ] **3B. Richer Furniture & Multi-Pet Life** — Distinct pet animations per furniture piece + multi-pet social moments (grooming, sharing sunbeams, playful chase).
-- [ ] **3C. Gentle Daily Rhythm & Collectibles** — Non-guilt daily care rhythm, Bond milestones unlocking physical shelf mementos, personality quirks, and room themes.
+- [ ] **3A. Playable 120fps Mini-Game (*Taiyaki Catch*)** — Juicy 45s native GPU arcade game with combos, toxic-lily dodges, haptics, SFX, high scores, and Fish Coin rewards to fund house expansion & furniture.
+- [ ] **3B. Richer Furniture Interactions & Multi-Pet Life** — Distinct pet animations per item + multi-pet social moments across rooms.
+- [ ] **3C. Gentle Daily Rhythm & Collectibles** — Non-guilt daily care loop, Bond milestones unlocking physical shelf mementos, personality quirks, and room expansions.
 
 ## Part 4 — Custom Pet & Room Studio (`Go` Backend + AI)
 - [ ] **4A. Lean Go API (`server/`)** — Go HTTP service (`net/http` / `chi`) wrapping Gemini Nano Banana 2.1 with validation, rate limiting, and transparent 2×2 sprite-sheet slicing.

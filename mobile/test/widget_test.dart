@@ -1,7 +1,7 @@
-import 'package:pana/main.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:pana/main.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -10,7 +10,8 @@ void main() {
     GoogleFonts.config.allowRuntimeFetching = false;
   });
 
-  testWidgets('PanaApp renders mobile living room, care actions, and decorate tray cleanly',
+  testWidgets(
+      'PanaApp renders full-bleed multi-room house, 31-item build catalog, Decode, Checkup, Care & Taiyaki Catch cleanly',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
@@ -19,62 +20,82 @@ void main() {
       tester.view.resetDevicePixelRatio();
     });
 
-    await tester.pumpWidget(const PanaApp());
-    await tester.pump(const Duration(milliseconds: 200));
-
-    // Top bar & main living room action dock
-    expect(find.text('Mochi'), findsWidgets);
-    expect(find.text('Feed'), findsOneWidget);
-    expect(find.text('Water'), findsOneWidget);
-    expect(find.text('Toss Toy'), findsOneWidget);
-    expect(find.text('Decor'), findsOneWidget);
-    expect(find.text('ER'), findsOneWidget);
-
-    // Feed earns +5 Fish Coins (24 -> 29) and checks off Wet Meal
-    await tester.tap(find.text('Feed'));
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(find.text('Done ✓'), findsWidgets);
-    expect(find.text('🐟 29'), findsOneWidget);
-
-    // Open Decorate Mode and confirm furniture tray renders with zero overflow
-    await tester.tap(find.text('Decor'));
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(find.text('✋ Drag cats or items'), findsOneWidget);
-    expect(find.text('Box'), findsOneWidget);
-
-    // Buy & place Cardboard Box (10 Fish Coins: 29 -> 19)
-    await tester.tap(find.text('Box'));
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(find.text('🐟 19'), findsWidgets);
-
-    // Exit Decorate Mode cleanly
-    await tester.tap(find.text('Done'));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Feed'), findsOneWidget);
-
     Future<void> pumpTransition() async {
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pump(const Duration(milliseconds: 420));
       await tester.pump(const Duration(milliseconds: 100));
     }
 
-    // Open Room Themes sheet cleanly
-    await tester.tap(find.text('Room').first);
-    await pumpTransition();
-    expect(find.text('Cozy Rooms'), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.close));
+    await tester.pumpWidget(const PanaApp());
     await pumpTransition();
 
-    // Open Cat Studio sheet cleanly
-    await tester.tap(find.text('Mochi').first);
+    // 1. Minimal full-bleed floating HUD
+    expect(find.text('Mochi'), findsWidgets);
+    expect(find.text('Kyoto Living'), findsOneWidget);
+    expect(find.text('🐟 45'), findsOneWidget);
+    expect(find.text('Care'), findsWidgets);
+    expect(find.text('Play'), findsOneWidget);
+    expect(find.text('Build'), findsOneWidget);
+
+    // 2. Open House Blueprint Map & expand house by building Sakura Courtyard (-25 coins: 45 -> 20)
+    await tester.tap(find.text('Kyoto Living'));
     await pumpTransition();
-    expect(find.text('My Cats (1/4)'), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.close));
+    expect(find.text('Mochi’s House'), findsOneWidget);
+    expect(find.text('Sakura Garden'), findsOneWidget);
+    await tester.tap(find.text('Sakura Garden'));
+    await pumpTransition();
+    expect(find.text('Sakura Garden'), findsOneWidget);
+    expect(find.text('🐟 20'), findsOneWidget);
+
+    // 3. Open Care sheet & feed (+5 coins: 20 -> 25)
+    await tester.tap(find.text('Care').first);
+    await pumpTransition();
+    expect(find.text('Feed Meal'), findsOneWidget);
+    await tester.tap(find.text('Feed Meal'));
+    await pumpTransition();
+    expect(find.text('🐟 25'), findsOneWidget);
+
+    // 4. Enter Build mode & verify categorized catalog + buy Box (-10 coins: 25 -> 15)
+    await tester.tap(find.text('Build'));
+    await pumpTransition();
+    expect(find.text('✋ Drag pets or items'), findsOneWidget);
+    expect(find.text('Cozy'), findsOneWidget);
+    expect(find.text('Box'), findsOneWidget);
+    await tester.tap(find.text('Box'));
+    await pumpTransition();
+    expect(find.text('🐟 15'), findsWidgets);
+    await tester.tap(find.text('Done ✓').first);
     await pumpTransition();
 
-    // Emergency modal opens cleanly
-    await tester.tap(find.text('ER'));
+    // 5. Switch to Decode tab (Part 2A)
+    await tester.tap(find.text('Decode'));
     await pumpTransition();
-    expect(find.text('3 Signs Never to Wait On'), findsOneWidget);
+    expect(find.text('Decode Mochi'), findsOneWidget);
+    expect(find.text('Question-Mark Tail'), findsOneWidget);
+
+    // 6. Switch to Checkup tab (Part 2B: Feline Grimace Scale + Symptoms)
+    await tester.tap(find.text('Checkup'));
+    await pumpTransition();
+    expect(find.text('Is Mochi Okay?'), findsOneWidget);
+    expect(find.text('FELINE GRIMACE SCALE'), findsOneWidget);
+
+    // 7. Switch to Care & Safety tab (Part 2C) and search "lily"
+    await tester.tap(find.text('Care').last);
+    await pumpTransition();
+    expect(find.text('Mochi’s Care & Safety'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'lily');
+    await pumpTransition();
+    expect(find.textContaining('Lilies'), findsOneWidget);
+    expect(find.text('TOXIC'), findsWidgets);
+
+    // 8. Return to House, open Play sheet, and launch Taiyaki Catch Arcade
+    await tester.tap(find.text('House'));
+    await pumpTransition();
+    await tester.tap(find.text('Play'));
+    await pumpTransition();
+    expect(find.text('Taiyaki Catch Arcade'), findsOneWidget);
+    await tester.tap(find.text('Taiyaki Catch Arcade'));
+    await pumpTransition();
+    expect(find.text('Slide to catch treats · Dodge toxic lilies!'), findsOneWidget);
   });
 }

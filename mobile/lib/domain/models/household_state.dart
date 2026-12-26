@@ -83,19 +83,82 @@ String todayDateKey() {
 String careLogKey(String catId, [String? dateKey]) =>
     '$catId:${dateKey ?? todayDateKey()}';
 
+/// Per-room saved furniture placement & custom coordinates.
+class RoomLayout {
+  const RoomLayout({
+    required this.placedItems,
+    required this.itemPositions,
+  });
+
+  factory RoomLayout.forRoom(HouseRoomId roomId) {
+    final spec = getHouseRoomSpec(roomId);
+    return RoomLayout(
+      placedItems: spec.starterItems,
+      itemPositions: const {},
+    );
+  }
+
+  factory RoomLayout.fromJson(Map<String, dynamic> json, HouseRoomId fallbackRoom) {
+    final placed = <RoomItemId>[];
+    for (final raw in (json['placedItems'] as List<dynamic>?) ?? const []) {
+      final id = RoomItemId.tryFromId(raw as String?);
+      if (id != null && !placed.contains(id)) placed.add(id);
+    }
+    final positions = <RoomItemId, RoomPos>{};
+    final rawPos = json['itemPositions'] as Map<String, dynamic>?;
+    if (rawPos != null) {
+      for (final entry in rawPos.entries) {
+        final id = RoomItemId.tryFromId(entry.key);
+        if (id != null && entry.value is Map<String, dynamic>) {
+          positions[id] = RoomPos.fromJson(entry.value as Map<String, dynamic>);
+        }
+      }
+    }
+    return RoomLayout(
+      placedItems: placed,
+      itemPositions: positions,
+    );
+  }
+
+  final List<RoomItemId> placedItems;
+  final Map<RoomItemId, RoomPos> itemPositions;
+
+  RoomPos posFor(RoomItemId id) => itemPositions[id] ?? kRoomItemMap[id]!.defaultPos;
+
+  RoomLayout copyWith({
+    List<RoomItemId>? placedItems,
+    Map<RoomItemId, RoomPos>? itemPositions,
+  }) =>
+      RoomLayout(
+        placedItems: placedItems ?? this.placedItems,
+        itemPositions: itemPositions ?? this.itemPositions,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'placedItems': [for (final i in placedItems) i.id],
+        'itemPositions': {
+          for (final entry in itemPositions.entries) entry.key.id: entry.value.toJson(),
+        },
+      };
+}
+
 class HouseholdState {
   const HouseholdState({
+    required this.houseName,
     required this.cats,
     required this.activeCatId,
     required this.fishCoins,
-    required this.roomTheme,
-    required this.unlockedThemes,
+    required this.activeRoomId,
+    required this.unlockedRooms,
+    required this.roomLayouts,
+    required this.catRooms,
     required this.unlockedItems,
-    required this.placedItems,
     required this.catPositions,
-    required this.itemPositions,
     required this.careLogs,
     required this.miniGameBestScore,
+    required this.timeMode,
+    required this.soundMuted,
+    required this.seenTipDates,
   });
 
   factory HouseholdState.initial() {
@@ -105,17 +168,23 @@ class HouseholdState {
       coat: CatCoat.tabby,
     );
     return HouseholdState(
+      houseName: 'Mochi’s House',
       cats: [mochi],
       activeCatId: mochi.id,
-      fishCoins: 24,
-      roomTheme: RoomThemeId.kyoto,
-      unlockedThemes: const [RoomThemeId.kyoto, RoomThemeId.loft],
+      fishCoins: 45,
+      activeRoomId: HouseRoomId.livingRoom,
+      unlockedRooms: const [HouseRoomId.livingRoom],
+      roomLayouts: {
+        HouseRoomId.livingRoom: RoomLayout.forRoom(HouseRoomId.livingRoom),
+      },
+      catRooms: {mochi.id: HouseRoomId.livingRoom},
       unlockedItems: kStarterUnlockedItems,
-      placedItems: kDefaultPlacedItems,
       catPositions: const {},
-      itemPositions: const {},
       careLogs: const {},
       miniGameBestScore: 0,
+      timeMode: TimeOfDayMode.auto,
+      soundMuted: false,
+      seenTipDates: const [],
     );
   }
 
@@ -136,15 +205,50 @@ class HouseholdState {
       if (id != null) unlockedSet.add(id);
     }
 
-    final placedList = <RoomItemId>[];
-    for (final raw in (json['placedItems'] as List<dynamic>?) ?? const []) {
-      final id = RoomItemId.tryFromId(raw as String?);
-      if (id != null && !placedList.contains(id)) placedList.add(id);
+    // Parse unlocked rooms (with migration from legacy unlockedThemes)
+    final unlockedRoomsSet = <HouseRoomId>{HouseRoomId.livingRoom};
+    final rawRooms = (json['unlockedRooms'] as List<dynamic>?) ??
+        (json['unlockedThemes'] as List<dynamic>?) ??
+        const [];
+    for (final raw in rawRooms) {
+      unlockedRoomsSet.add(HouseRoomId.fromId(raw as String?));
     }
 
-    final unlockedThemes = <RoomThemeId>{RoomThemeId.kyoto, RoomThemeId.loft};
-    for (final raw in (json['unlockedThemes'] as List<dynamic>?) ?? const []) {
-      unlockedThemes.add(RoomThemeId.fromId(raw as String?));
+    final rawActiveRoom = (json['activeRoomId'] as String?) ?? (json['roomTheme'] as String?);
+    var activeRoomId = HouseRoomId.fromId(rawActiveRoom);
+    if (!unlockedRoomsSet.contains(activeRoomId)) {
+      activeRoomId = HouseRoomId.livingRoom;
+    }
+
+    // Parse per-room layouts (with migration from legacy top-level placedItems/itemPositions)
+    final layouts = <HouseRoomId, RoomLayout>{};
+    final rawLayouts = json['roomLayouts'] as Map<String, dynamic>?;
+    if (rawLayouts != null) {
+      for (final entry in rawLayouts.entries) {
+        final roomId = HouseRoomId.fromId(entry.key);
+        if (entry.value is Map<String, dynamic>) {
+          layouts[roomId] = RoomLayout.fromJson(entry.value as Map<String, dynamic>, roomId);
+        }
+      }
+    } else if (json['placedItems'] != null) {
+      // Legacy migration into livingRoom
+      layouts[HouseRoomId.livingRoom] = RoomLayout.fromJson(json, HouseRoomId.livingRoom);
+    }
+
+    for (final roomId in unlockedRoomsSet) {
+      layouts.putIfAbsent(roomId, () => RoomLayout.forRoom(roomId));
+    }
+
+    final catRooms = <String, HouseRoomId>{};
+    final rawCatRooms = json['catRooms'] as Map<String, dynamic>?;
+    if (rawCatRooms != null) {
+      for (final entry in rawCatRooms.entries) {
+        final r = HouseRoomId.fromId(entry.value as String?);
+        catRooms[entry.key] = unlockedRoomsSet.contains(r) ? r : HouseRoomId.livingRoom;
+      }
+    }
+    for (final cat in cats) {
+      catRooms.putIfAbsent(cat.id, () => HouseRoomId.livingRoom);
     }
 
     final catPositions = <String, RoomPos>{};
@@ -153,17 +257,6 @@ class HouseholdState {
       for (final entry in rawCatPos.entries) {
         if (entry.value is Map<String, dynamic>) {
           catPositions[entry.key] = RoomPos.fromJson(entry.value as Map<String, dynamic>);
-        }
-      }
-    }
-
-    final itemPositions = <RoomItemId, RoomPos>{};
-    final rawItemPos = json['itemPositions'] as Map<String, dynamic>?;
-    if (rawItemPos != null) {
-      for (final entry in rawItemPos.entries) {
-        final id = RoomItemId.tryFromId(entry.key);
-        if (id != null && entry.value is Map<String, dynamic>) {
-          itemPositions[id] = RoomPos.fromJson(entry.value as Map<String, dynamic>);
         }
       }
     }
@@ -178,35 +271,84 @@ class HouseholdState {
       }
     }
 
+    final seenTips = ((json['seenTipDates'] as List<dynamic>?) ?? const [])
+        .whereType<String>()
+        .toList();
+
     return HouseholdState(
+      houseName: ((json['houseName'] as String?) ?? '${cats.first.name}’s House').trim(),
       cats: cats,
       activeCatId: activeCatId,
-      fishCoins: ((json['fishCoins'] as num?)?.toInt() ?? 24).clamp(0, 999999),
-      roomTheme: RoomThemeId.fromId(json['roomTheme'] as String?),
-      unlockedThemes: unlockedThemes.toList(growable: false),
+      fishCoins: ((json['fishCoins'] as num?)?.toInt() ?? 45).clamp(0, 999999),
+      activeRoomId: activeRoomId,
+      unlockedRooms: unlockedRoomsSet.toList(growable: false),
+      roomLayouts: layouts,
+      catRooms: catRooms,
       unlockedItems: unlockedSet.toList(growable: false),
-      placedItems: placedList.isEmpty ? kDefaultPlacedItems : placedList,
       catPositions: catPositions,
-      itemPositions: itemPositions,
       careLogs: careLogs,
       miniGameBestScore: ((json['miniGameBestScore'] as num?)?.toInt() ?? 0).clamp(0, 999999),
+      timeMode: TimeOfDayMode.fromId(json['timeMode'] as String?),
+      soundMuted: json['soundMuted'] == true,
+      seenTipDates: seenTips,
     );
   }
 
+  final String houseName;
   final List<CatEntity> cats;
   final String activeCatId;
   final int fishCoins;
-  final RoomThemeId roomTheme;
-  final List<RoomThemeId> unlockedThemes;
+  final HouseRoomId activeRoomId;
+  final List<HouseRoomId> unlockedRooms;
+  final Map<HouseRoomId, RoomLayout> roomLayouts;
+  final Map<String, HouseRoomId> catRooms;
   final List<RoomItemId> unlockedItems;
-  final List<RoomItemId> placedItems;
   final Map<String, RoomPos> catPositions;
-  final Map<RoomItemId, RoomPos> itemPositions;
   final Map<String, DailyCareLog> careLogs;
   final int miniGameBestScore;
+  final TimeOfDayMode timeMode;
+  final bool soundMuted;
+  final List<String> seenTipDates;
 
   CatEntity get activeCat =>
       cats.firstWhere((c) => c.id == activeCatId, orElse: () => cats.first);
+
+  HouseRoomSpec get activeRoomSpec => getHouseRoomSpec(activeRoomId);
+
+  RoomLayout layoutFor(HouseRoomId roomId) =>
+      roomLayouts[roomId] ?? RoomLayout.forRoom(roomId);
+
+  RoomLayout get activeLayout => layoutFor(activeRoomId);
+
+  List<RoomItemId> get placedItems => activeLayout.placedItems;
+
+  RoomPos itemPos(RoomItemId id, [HouseRoomId? roomId]) =>
+      layoutFor(roomId ?? activeRoomId).posFor(id);
+
+  /// Cats currently visiting or living in [roomId].
+  List<CatEntity> catsInRoom(HouseRoomId roomId) {
+    final matching = [
+      for (final c in cats)
+        if ((catRooms[c.id] ?? HouseRoomId.livingRoom) == roomId) c,
+    ];
+    // If the user enters a newly unlocked room with no cats assigned yet, the active cat visits!
+    if (matching.isEmpty && roomId == activeRoomId) {
+      return [activeCat];
+    }
+    return matching;
+  }
+
+  /// All unlocked mementos across all cats in the household (displayed on the wall shelf!).
+  List<MementoMeta> get shelfMementos {
+    final ids = <String>{};
+    for (final c in cats) {
+      ids.addAll(c.mementos);
+    }
+    return [
+      for (final m in kMementos)
+        if (ids.contains(m.id)) m,
+    ];
+  }
 
   DailyCareLog todayLogFor(String catId) {
     final key = careLogKey(catId);
@@ -216,9 +358,6 @@ class HouseholdState {
   RoomPos catHomePos(String catId, int index) =>
       catPositions[catId] ?? kDefaultCatSpots[index % kDefaultCatSpots.length];
 
-  RoomPos itemPos(RoomItemId id) =>
-      itemPositions[id] ?? kRoomItemMap[id]!.defaultPos;
-
   bool get hasAffordableNewItem => kRoomItems.any(
         (item) =>
             item.cost > 0 &&
@@ -226,51 +365,74 @@ class HouseholdState {
             fishCoins >= item.cost,
       );
 
+  bool get hasAffordableNewRoom => kHouseRooms.any(
+        (room) =>
+            room.cost > 0 &&
+            !unlockedRooms.contains(room.id) &&
+            fishCoins >= room.cost,
+      );
+
+  bool get hasUnseenDailyTip => !seenTipDates.contains(todayDateKey());
+
   HouseholdState copyWith({
+    String? houseName,
     List<CatEntity>? cats,
     String? activeCatId,
     int? fishCoins,
-    RoomThemeId? roomTheme,
-    List<RoomThemeId>? unlockedThemes,
+    HouseRoomId? activeRoomId,
+    List<HouseRoomId>? unlockedRooms,
+    Map<HouseRoomId, RoomLayout>? roomLayouts,
+    Map<String, HouseRoomId>? catRooms,
     List<RoomItemId>? unlockedItems,
-    List<RoomItemId>? placedItems,
     Map<String, RoomPos>? catPositions,
-    Map<RoomItemId, RoomPos>? itemPositions,
     Map<String, DailyCareLog>? careLogs,
     int? miniGameBestScore,
+    TimeOfDayMode? timeMode,
+    bool? soundMuted,
+    List<String>? seenTipDates,
   }) {
     return HouseholdState(
+      houseName: houseName ?? this.houseName,
       cats: cats ?? this.cats,
       activeCatId: activeCatId ?? this.activeCatId,
       fishCoins: fishCoins ?? this.fishCoins,
-      roomTheme: roomTheme ?? this.roomTheme,
-      unlockedThemes: unlockedThemes ?? this.unlockedThemes,
+      activeRoomId: activeRoomId ?? this.activeRoomId,
+      unlockedRooms: unlockedRooms ?? this.unlockedRooms,
+      roomLayouts: roomLayouts ?? this.roomLayouts,
+      catRooms: catRooms ?? this.catRooms,
       unlockedItems: unlockedItems ?? this.unlockedItems,
-      placedItems: placedItems ?? this.placedItems,
       catPositions: catPositions ?? this.catPositions,
-      itemPositions: itemPositions ?? this.itemPositions,
       careLogs: careLogs ?? this.careLogs,
       miniGameBestScore: miniGameBestScore ?? this.miniGameBestScore,
+      timeMode: timeMode ?? this.timeMode,
+      soundMuted: soundMuted ?? this.soundMuted,
+      seenTipDates: seenTipDates ?? this.seenTipDates,
     );
   }
 
   Map<String, dynamic> toJson() => {
+        'houseName': houseName,
         'cats': [for (final c in cats) c.toJson()],
         'activeCatId': activeCatId,
         'fishCoins': fishCoins,
-        'roomTheme': roomTheme.id,
-        'unlockedThemes': [for (final t in unlockedThemes) t.id],
+        'activeRoomId': activeRoomId.id,
+        'unlockedRooms': [for (final r in unlockedRooms) r.id],
+        'roomLayouts': {
+          for (final entry in roomLayouts.entries) entry.key.id: entry.value.toJson(),
+        },
+        'catRooms': {
+          for (final entry in catRooms.entries) entry.key: entry.value.id,
+        },
         'unlockedItems': [for (final i in unlockedItems) i.id],
-        'placedItems': [for (final i in placedItems) i.id],
         'catPositions': {
           for (final entry in catPositions.entries) entry.key: entry.value.toJson(),
-        },
-        'itemPositions': {
-          for (final entry in itemPositions.entries) entry.key.id: entry.value.toJson(),
         },
         'careLogs': {
           for (final entry in careLogs.entries) entry.key: entry.value.toJson(),
         },
         'miniGameBestScore': miniGameBestScore,
+        'timeMode': timeMode.id,
+        'soundMuted': soundMuted,
+        'seenTipDates': seenTipDates,
       };
 }

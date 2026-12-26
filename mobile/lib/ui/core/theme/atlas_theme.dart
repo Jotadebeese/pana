@@ -1,6 +1,8 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../audio/pana_audio.dart';
 
 class AtlasColors {
   AtlasColors._();
@@ -30,6 +32,7 @@ class AtlasColors {
 class AtlasText {
   AtlasText._();
 
+  /// Pixel display typography — reserved strictly for titles, coins & compact badges.
   static TextStyle pixel({
     double size = 12,
     Color color = AtlasColors.ink,
@@ -44,8 +47,9 @@ class AtlasText {
         letterSpacing: 0.1,
       );
 
+  /// Clean, calm, rounded UI sans-serif for readable iPhone buttons, labels, and care guides.
   static TextStyle body({
-    double size = 13,
+    double size = 14,
     Color color = AtlasColors.ink,
     FontWeight weight = FontWeight.w700,
     double? height,
@@ -73,15 +77,15 @@ ThemeData buildAtlasTheme() {
   );
 }
 
-/// Chunky cozy Japanese Washi panel with hard cocoa border and bottom drop depth.
+/// Chunky cozy Japanese Washi panel with cocoa outline and hard tactile depth.
 class PixelPanel extends StatelessWidget {
   const PixelPanel({
     super.key,
     required this.child,
-    this.padding = const EdgeInsets.all(10),
+    this.padding = const EdgeInsets.all(12),
     this.color = AtlasColors.paper,
     this.borderColor = AtlasColors.cocoa,
-    this.radius = 14,
+    this.radius = 16,
   });
 
   final Widget child;
@@ -97,11 +101,11 @@ class PixelPanel extends StatelessWidget {
       decoration: BoxDecoration(
         color: color,
         borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: borderColor, width: 2.5),
+        border: Border.all(color: borderColor, width: 2.2),
         boxShadow: const [
           BoxShadow(
             color: AtlasColors.cocoa,
-            offset: Offset(0, 4),
+            offset: Offset(0, 3.5),
             blurRadius: 0,
           ),
         ],
@@ -111,7 +115,7 @@ class PixelPanel extends StatelessWidget {
   }
 }
 
-/// Tactile pressable pixel button with native haptic feedback and physical press animation.
+/// Tactile pressable cozy button with native iOS haptic feedback + soft wood-tap SFX.
 class PixelButton extends StatefulWidget {
   const PixelButton({
     super.key,
@@ -119,10 +123,11 @@ class PixelButton extends StatefulWidget {
     required this.onTap,
     this.backgroundColor = AtlasColors.paper,
     this.borderColor = AtlasColors.cocoa,
-    this.padding = const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-    this.radius = 11,
+    this.padding = const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    this.radius = 13,
     this.enabled = true,
     this.haptic = true,
+    this.playSound = true,
     this.minHeight,
   });
 
@@ -134,6 +139,7 @@ class PixelButton extends StatefulWidget {
   final double radius;
   final bool enabled;
   final bool haptic;
+  final bool playSound;
   final double? minHeight;
 
   @override
@@ -147,6 +153,9 @@ class _PixelButtonState extends State<PixelButton> {
     if (!widget.enabled || widget.onTap == null) return;
     if (widget.haptic) {
       HapticFeedback.selectionClick();
+    }
+    if (widget.playSound) {
+      PanaAudio.instance.play(PanaSfx.tap);
     }
     widget.onTap!();
   }
@@ -164,7 +173,7 @@ class _PixelButtonState extends State<PixelButton> {
       onTapCancel: active ? () => setState(() => _pressed = false) : null,
       onTap: active ? _handleTap : null,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 65),
+        duration: const Duration(milliseconds: 60),
         constraints: widget.minHeight != null
             ? BoxConstraints(minHeight: widget.minHeight!)
             : null,

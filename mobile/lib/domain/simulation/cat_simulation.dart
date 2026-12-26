@@ -19,6 +19,7 @@ enum CatBehavior {
   zoomies,
   chasingLaser,
   chasingBall,
+  chasingTreat,
   socialBoop,
 }
 
@@ -30,7 +31,7 @@ class PlacedItem {
   final double y;
 }
 
-/// Real 2D physics state when the Taiyaki / Yarn toy is flicked or batted across the tatami!
+/// Real 2D physics state when the Taiyaki / Yarn toy is flicked or batted across the floor.
 class RollingToyState {
   RollingToyState({
     required this.x,
@@ -47,6 +48,21 @@ class RollingToyState {
   double rotation;
 
   bool get isMoving => math.sqrt(vx * vx + vy * vy) > 0.04;
+}
+
+/// Tactile dropped treat morsel on the room floor that cats sprint to munch.
+class DroppedTreat {
+  DroppedTreat({
+    required this.id,
+    required this.x,
+    required this.y,
+    this.bounce = 0.06,
+  });
+
+  final int id;
+  final double x;
+  final double y;
+  double bounce;
 }
 
 class SimCat {
@@ -101,23 +117,39 @@ class SimCat {
 
   String get statusLabel {
     return switch (behavior) {
-      CatBehavior.eating => 'Munching wet food',
+      CatBehavior.eating => 'Munching tasty food',
       CatBehavior.drinking => 'Sipping fresh water',
-      CatBehavior.playing => 'Batting toy!',
+      CatBehavior.playing => switch (targetItemId) {
+          RoomItemId.tunnel => 'Peekaboo in tunnel!',
+          RoomItemId.bellStand => 'Chiming brass bell',
+          RoomItemId.yarnBasket => 'Unraveling yarn!',
+          _ => 'Batting toy!',
+        },
       CatBehavior.scratching => 'Stretching & scratching',
       CatBehavior.napping => switch (targetItemId) {
           RoomItemId.box => 'Box nap~',
           RoomItemId.kotatsu => 'Toasty kotatsu nap',
           RoomItemId.bed => 'Curled in sakura bed',
+          RoomItemId.wickerBed => 'Wicker basket nap',
+          RoomItemId.cloudBed => 'Cloud pillow nap',
+          RoomItemId.zabuton => 'Zabuton sunbeam nap',
+          RoomItemId.hibachi => 'Warming by hibachi',
           _ => 'Sunbeam nap',
         },
       CatBehavior.perched => 'Surveying from cat tree',
-      CatBehavior.sniffing => 'Exploring room',
+      CatBehavior.sniffing => switch (targetItemId) {
+          RoomItemId.vinylPlayer => 'Vibing to lo-fi ♪',
+          RoomItemId.catnipPot => 'Sniffing fresh catnip!',
+          RoomItemId.bonsai => 'Watching sakura petals',
+          RoomItemId.groomBasket => 'Brushy spa mood',
+          _ => 'Exploring room',
+        },
       CatBehavior.litter => 'Tidy litter visit',
       CatBehavior.grooming => 'Grooming paws',
       CatBehavior.zoomies => 'ZOOMIES!!',
       CatBehavior.chasingLaser => 'Chasing laser dot!',
       CatBehavior.chasingBall => 'Chasing rolling toy!',
+      CatBehavior.chasingTreat => 'Sprinting for treats!',
       CatBehavior.socialBoop => 'Nose boop! ♥',
       CatBehavior.walking => targetItemId != null
           ? 'Heading to ${kRoomItemMap[targetItemId]?.shortLabel ?? 'item'}'
@@ -126,16 +158,19 @@ class SimCat {
     };
   }
 
-  CatPose resolvePose(double nowSec, double petBlinkUntilSec) {
+  CatPose resolvePose(double nowSec, double petBlinkUntilSec, {bool isBeingRubbed = false}) {
+    if (isBeingRubbed) return CatPose.blink;
     if (behavior == CatBehavior.napping) return CatPose.sleep;
 
     if (behavior == CatBehavior.walking ||
         behavior == CatBehavior.zoomies ||
         behavior == CatBehavior.chasingLaser ||
-        behavior == CatBehavior.chasingBall) {
+        behavior == CatBehavior.chasingBall ||
+        behavior == CatBehavior.chasingTreat) {
       final fps = (behavior == CatBehavior.zoomies ||
               behavior == CatBehavior.chasingLaser ||
-              behavior == CatBehavior.chasingBall)
+              behavior == CatBehavior.chasingBall ||
+              behavior == CatBehavior.chasingTreat)
           ? 10.0
           : 7.2;
       return (animTime * fps).floor().isEven ? CatPose.walk1 : CatPose.walk2;
@@ -167,6 +202,7 @@ enum SimEventKind {
   wiggleItem,
   laserCatch,
   ballBat,
+  treatEaten,
   socialBoop,
 }
 
@@ -178,6 +214,7 @@ class SimEvent {
     required this.y,
     this.text,
     this.itemId,
+    this.treatId,
   });
 
   final SimEventKind kind;
@@ -186,6 +223,7 @@ class SimEvent {
   final double y;
   final String? text;
   final RoomItemId? itemId;
+  final int? treatId;
 }
 
 CatBehavior behaviorForItem(RoomItemId itemId) {
@@ -230,8 +268,8 @@ class CatRoomSimulation {
       ..pendingBehavior = behaviorForItem(item.id)
       ..speed = 0.27
       ..facingRight = dest.x >= cat.x
-      ..emoteText = emote
-      ..emoteTimer = 1.5;
+      ..emoteText = emote.isEmpty ? null : emote
+      ..emoteTimer = emote.isEmpty ? 0.0 : 1.5;
   }
 
   void commandCatToPoint(SimCat cat, RoomPos point, RoomFloor floor) {
@@ -248,7 +286,7 @@ class CatRoomSimulation {
       ..emoteTimer = 1.1;
   }
 
-  /// Advances rolling toy physics + all living cats by [dt] seconds.
+  /// Advances rolling toy physics, dropped treats, and all living cats by [dt] seconds.
   List<SimEvent> step({
     required double dt,
     required List<SimCat> cats,
@@ -256,10 +294,19 @@ class CatRoomSimulation {
     required RoomFloor floor,
     RoomPos? laserPos,
     RollingToyState? rollingToy,
+    List<DroppedTreat> treats = const [],
+    String? rubbedCatId,
   }) {
     final clampedDt = dt.clamp(0.001, 0.05);
     final events = <SimEvent>[];
     final itemMap = {for (final item in items) item.id: item};
+
+    // Decay treat landing bounce
+    for (final tr in treats) {
+      if (tr.bounce > 0) {
+        tr.bounce = math.max(0.0, tr.bounce - 0.22 * clampedDt);
+      }
+    }
 
     // 1. Update physical rolling Taiyaki / Yarn toy (velocity + friction + wall bounce)
     if (rollingToy != null && rollingToy.isMoving) {
@@ -267,9 +314,8 @@ class CatRoomSimulation {
       rollingToy.y += rollingToy.vy * clampedDt;
       rollingToy.rotation += rollingToy.vx * clampedDt * 9.0;
 
-      // Bounce cleanly off walkable tatami boundaries
-      if (rollingToy.y < floor.spec.floorTopY + 0.03) {
-        rollingToy.y = floor.spec.floorTopY + 0.03;
+      if (rollingToy.y < floor.spec.floorTopY + 0.02) {
+        rollingToy.y = floor.spec.floorTopY + 0.02;
         rollingToy.vy = rollingToy.vy.abs() * 0.72;
       } else if (rollingToy.y > floor.spec.floorBottomY - 0.02) {
         rollingToy.y = floor.spec.floorBottomY - 0.02;
@@ -284,7 +330,6 @@ class CatRoomSimulation {
         rollingToy.vx = -rollingToy.vx.abs() * 0.75;
       }
 
-      // Smooth tatami friction
       final damping = math.pow(0.26, clampedDt).toDouble();
       rollingToy.vx *= damping;
       rollingToy.vy *= damping;
@@ -294,12 +339,20 @@ class CatRoomSimulation {
       }
     }
 
+    final eatenTreatIds = <int>{};
+
     // 2. Step every cat
     for (final cat in cats) {
       cat.animTime += clampedDt;
       cat.emoteTimer = math.max(0.0, cat.emoteTimer - clampedDt);
       if (cat.emoteTimer <= 0) cat.emoteText = null;
       cat.particleCooldown -= clampedDt;
+
+      // Pause gently while being rubbed/petted directly by the user!
+      if (rubbedCatId == cat.id) {
+        cat.jumpHeight = math.max(0.0, cat.jumpHeight - 0.16 * clampedDt);
+        continue;
+      }
 
       // Clear targetItemId cleanly if item was removed
       if (cat.targetItemId != null && !itemMap.containsKey(cat.targetItemId)) {
@@ -362,7 +415,70 @@ class CatRoomSimulation {
         continue;
       }
 
-      // Priority B: Chase a physically rolling Taiyaki / Yarn Toy across the room!
+      // Priority B: Dropped crunchy treats on the floor!
+      final remainingTreats = [
+        for (final tr in treats)
+          if (!eatenTreatIds.contains(tr.id)) tr,
+      ];
+      if (remainingTreats.isNotEmpty) {
+        DroppedTreat nearest = remainingTreats.first;
+        var bestDist = double.infinity;
+        for (final tr in remainingTreats) {
+          final d = math.sqrt(math.pow(tr.x - cat.x, 2) + math.pow(tr.y - cat.y, 2));
+          if (d < bestDist) {
+            bestDist = d;
+            nearest = tr;
+          }
+        }
+
+        if (cat.behavior != CatBehavior.chasingTreat) {
+          cat
+            ..behavior = CatBehavior.chasingTreat
+            ..targetItemId = null
+            ..pendingBehavior = null
+            ..emoteText = '!'
+            ..emoteTimer = 0.7;
+        }
+
+        final dx = nearest.x - cat.x;
+        final dy = nearest.y - cat.y;
+        if (dx.abs() > 0.008) cat.facingRight = dx >= 0;
+
+        if (bestDist > 0.045) {
+          final stepDist = math.min(bestDist, 0.35 * clampedDt);
+          final nextPos = floor.clampToFloor(
+            cat.x + (dx / bestDist) * stepDist,
+            cat.y + (dy / bestDist) * stepDist,
+          );
+          cat.x = nextPos.x;
+          cat.y = nextPos.y;
+          cat.jumpHeight = (math.sin(cat.animTime * 13)).abs() * 0.012;
+        } else {
+          eatenTreatIds.add(nearest.id);
+          cat
+            ..behavior = CatBehavior.eating
+            ..timer = 1.1
+            ..jumpHeight = 0.018
+            ..emoteText = 'Nom~'
+            ..emoteTimer = 0.9;
+          events.add(SimEvent(
+            kind: SimEventKind.treatEaten,
+            catId: cat.id,
+            x: nearest.x,
+            y: nearest.y - 0.04,
+            text: '♥',
+            treatId: nearest.id,
+          ));
+        }
+        continue;
+      } else if (cat.behavior == CatBehavior.chasingTreat) {
+        cat
+          ..behavior = CatBehavior.idle
+          ..jumpHeight = 0
+          ..timer = 1.4;
+      }
+
+      // Priority C: Chase a physically rolling Taiyaki / Yarn Toy across the room!
       if (rollingToy != null && rollingToy.isMoving) {
         final dx = rollingToy.x - cat.x;
         final dy = rollingToy.y - cat.y;
@@ -388,7 +504,6 @@ class CatRoomSimulation {
             cat.y = nextPos.y;
             cat.jumpHeight = (math.sin(cat.animTime * 14)).abs() * 0.015;
           } else {
-            // Bat the rolling toy playfully in a new direction!
             final angle = _rng.nextDouble() * math.pi * 2;
             rollingToy.vx = math.cos(angle) * 0.55;
             rollingToy.vy = math.sin(angle) * 0.35;
@@ -441,17 +556,16 @@ class CatRoomSimulation {
           cat.x += (dx / dist) * moveDist;
           cat.y += (dy / dist) * moveDist;
 
-          // Parabolic jump arc when leaping onto Cat Tree or into Cardboard Box!
           if ((cat.pendingBehavior == CatBehavior.perched ||
                   cat.targetItemId == RoomItemId.box) &&
               dist < 0.14) {
-            cat.jumpHeight = math.sin((1.0 - dist / 0.14) * math.pi) * 0.095;
+            cat.jumpHeight = math.sin((1.0 - dist / 0.14) * math.pi) * 0.085;
           } else {
             cat.jumpHeight = (math.sin(
                       cat.animTime * (cat.behavior == CatBehavior.zoomies ? 16 : 11),
                     ))
                     .abs() *
-                (cat.behavior == CatBehavior.zoomies ? 0.018 : 0.009);
+                (cat.behavior == CatBehavior.zoomies ? 0.016 : 0.008);
           }
 
           if (cat.particleCooldown <= 0) {
@@ -460,11 +574,10 @@ class CatRoomSimulation {
               kind: SimEventKind.pawDust,
               catId: cat.id,
               x: cat.x + (cat.facingRight ? -0.04 : 0.04),
-              y: cat.y + 0.035,
+              y: cat.y + 0.03,
             ));
           }
         } else {
-          // Arrived at target!
           cat.x = cat.targetX;
           cat.y = cat.targetY;
           cat.jumpHeight = 0;
@@ -526,7 +639,7 @@ class CatRoomSimulation {
               kind: SimEventKind.socialBoop,
               catId: cat.id,
               x: cat.x,
-              y: math.max(0.12, cat.y - 0.10),
+              y: math.max(0.12, cat.y - 0.08),
               text: '♥',
             ));
           } else if (arrived == CatBehavior.sniffing || arrived == CatBehavior.litter) {
@@ -562,7 +675,7 @@ class CatRoomSimulation {
               kind: SimEventKind.particle,
               catId: cat.id,
               x: cat.x + 0.04,
-              y: math.max(0.10, cat.y - 0.07),
+              y: math.max(0.10, cat.y - 0.06),
               text: _rng.nextBool() ? 'Z' : 'z',
             ));
           case CatBehavior.eating:
@@ -571,7 +684,7 @@ class CatRoomSimulation {
               kind: SimEventKind.particle,
               catId: cat.id,
               x: cat.x + (cat.facingRight ? 0.06 : -0.06),
-              y: math.max(0.12, cat.y - 0.06),
+              y: math.max(0.12, cat.y - 0.05),
               text: _rng.nextBool() ? '♥' : '✦',
             ));
             if (cat.targetItemId != null) {
@@ -589,7 +702,7 @@ class CatRoomSimulation {
               kind: SimEventKind.particle,
               catId: cat.id,
               x: cat.x + (cat.facingRight ? 0.06 : -0.06),
-              y: math.max(0.12, cat.y - 0.06),
+              y: math.max(0.12, cat.y - 0.05),
               text: '💧',
             ));
             if (cat.targetItemId != null) {
@@ -603,12 +716,12 @@ class CatRoomSimulation {
             }
           case CatBehavior.playing:
             cat.particleCooldown = 0.8;
-            cat.jumpHeight = 0.025;
+            cat.jumpHeight = 0.022;
             events.add(SimEvent(
               kind: SimEventKind.particle,
               catId: cat.id,
               x: cat.x,
-              y: math.max(0.12, cat.y - 0.10),
+              y: math.max(0.12, cat.y - 0.08),
               text: _rng.nextBool() ? '♪' : '★',
             ));
             if (cat.targetItemId != null) {
@@ -622,12 +735,12 @@ class CatRoomSimulation {
             }
           case CatBehavior.scratching:
             cat.particleCooldown = 0.75;
-            cat.jumpHeight = 0.020;
+            cat.jumpHeight = 0.018;
             events.add(SimEvent(
               kind: SimEventKind.particle,
               catId: cat.id,
               x: cat.x + (cat.facingRight ? 0.05 : -0.05),
-              y: math.max(0.12, cat.y - 0.09),
+              y: math.max(0.12, cat.y - 0.07),
               text: '✧',
             ));
             if (cat.targetItemId != null) {
@@ -643,12 +756,18 @@ class CatRoomSimulation {
           case CatBehavior.grooming:
           case CatBehavior.litter:
             cat.particleCooldown = 1.4;
+            final sym = switch (cat.targetItemId) {
+              RoomItemId.bonsai => '🌸',
+              RoomItemId.vinylPlayer => '♪',
+              RoomItemId.catnipPot => '✦',
+              _ => '✨',
+            };
             events.add(SimEvent(
               kind: SimEventKind.particle,
               catId: cat.id,
               x: cat.x,
-              y: math.max(0.12, cat.y - 0.09),
-              text: cat.targetItemId == RoomItemId.bonsai ? '🌸' : '✨',
+              y: math.max(0.12, cat.y - 0.07),
+              text: sym,
             ));
           case CatBehavior.perched:
             cat.particleCooldown = 2.0;
@@ -656,7 +775,7 @@ class CatRoomSimulation {
               kind: SimEventKind.particle,
               catId: cat.id,
               x: cat.x + 0.04,
-              y: math.max(0.08, cat.y - 0.10),
+              y: math.max(0.08, cat.y - 0.08),
               text: '♪',
             ));
           case CatBehavior.idle:
@@ -664,6 +783,7 @@ class CatRoomSimulation {
           case CatBehavior.zoomies:
           case CatBehavior.chasingLaser:
           case CatBehavior.chasingBall:
+          case CatBehavior.chasingTreat:
           case CatBehavior.socialBoop:
             break;
         }
@@ -692,8 +812,7 @@ class CatRoomSimulation {
     final available = items.where((it) => !claimed.contains(it.id)).toList();
     final roll = _rng.nextDouble();
 
-    // 62% chance to actively walk over and use an available room item!
-    if (available.isNotEmpty && roll < 0.62) {
+    if (available.isNotEmpty && roll < 0.65) {
       final weighted = <PlacedItem>[];
       for (final it in available) {
         final meta = kRoomItemMap[it.id]!;
@@ -708,14 +827,11 @@ class CatRoomSimulation {
       }
       final chosen = weighted[_rng.nextInt(weighted.length)];
       commandCatToItem(cat, chosen, floor, emote: '');
-      cat.emoteText = null;
-      cat.emoteTimer = 0;
       cat.speed = 0.21 + _rng.nextDouble() * 0.05;
       return;
     }
 
-    // 12% chance (if 2+ cats) to walk over and nose-boop a friend
-    if (allCats.length > 1 && roll < 0.74) {
+    if (allCats.length > 1 && roll < 0.77) {
       final friends =
           allCats.where((o) => o.id != cat.id && o.behavior != CatBehavior.perched).toList();
       if (friends.isNotEmpty) {
@@ -736,8 +852,7 @@ class CatRoomSimulation {
       }
     }
 
-    // 10% chance: warm sunbeam nap on the tatami
-    if (roll < 0.84) {
+    if (roll < 0.86) {
       cat
         ..behavior = CatBehavior.napping
         ..targetItemId = null
@@ -748,9 +863,8 @@ class CatRoomSimulation {
       return;
     }
 
-    // 16% chance: floor stroll or lively zoomies across the tatami!
     final isZoom = _rng.nextDouble() < 0.42;
-    final y = _randRange(floor.spec.floorTopY + 0.05, floor.spec.floorBottomY - 0.03);
+    final y = _randRange(floor.spec.floorTopY + 0.04, floor.spec.floorBottomY - 0.03);
     final (minX, maxX) = floor.horizontalBoundsAt(y);
     final x = _randRange(minX + 0.04, maxX - 0.04);
     cat
